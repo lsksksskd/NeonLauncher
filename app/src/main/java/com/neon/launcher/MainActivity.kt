@@ -72,6 +72,7 @@ class MainActivity : Activity() {
     private var ecualizador: Ecualizador? = null
     private var arrastrando = false
     private var linternaEncendida = false
+    private var botonLinterna: TextView? = null
     private var sesion: MediaController? = null
     private var titulo: TextView? = null
     private var artista: TextView? = null
@@ -171,7 +172,7 @@ class MainActivity : Activity() {
     }
 
     private fun cristal(borde: Int, radio: Int) = GradientDrawable().apply {
-        setColor(0xA60D0A1F.toInt())
+        setColor(0xE00D0A1F.toInt())
         cornerRadius = dp(radio).toFloat()
         setStroke(dp(1), alfa(borde, 150))
     }
@@ -227,6 +228,8 @@ class MainActivity : Activity() {
             setPadding(dp(12), dp(6), dp(12), dp(6))
             setOnClickListener { alternarLinterna() }
         }
+        botonLinterna = linterna
+        pintarLinterna()
         fila.addView(linterna, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
         col.addView(fila)
 
@@ -280,8 +283,6 @@ class MainActivity : Activity() {
             }
             panel.addView(linea, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         }
-        col.addView(panel)
-
         // Música
         val musica = LinearLayout(this).apply {
             background = cristal(m.c1, 22)
@@ -358,6 +359,7 @@ class MainActivity : Activity() {
         tarjeta.addView(progreso, -1, dp(24))
         tarjeta.addView(musica, -1, -2)
         col.addView(tarjeta, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        col.addView(panel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
 
         // Dock
         val dock = LinearLayout(this).apply {
@@ -515,8 +517,16 @@ class MainActivity : Activity() {
         }.onFailure { Toast.makeText(this, "No se pudo usar la linterna", Toast.LENGTH_SHORT).show() }
     }
 
+    private fun pintarLinterna() {
+        val color = momento().c1
+        botonLinterna?.background = cristal(color, 20).apply { if (linternaEncendida) setColor(alfa(color, 150)) }
+    }
+
     private val estadoLinterna = object : CameraManager.TorchCallback() {
-        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) { linternaEncendida = enabled }
+        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+            linternaEncendida = enabled
+            pintarLinterna()
+        }
     }
 
     private fun abrir(comp: ComponentName) {
@@ -660,7 +670,7 @@ class MainActivity : Activity() {
             val estado = sesion?.playbackState
             val nombre = datos?.getString(MediaMetadata.METADATA_KEY_TITLE)
             val autor = datos?.getString(MediaMetadata.METADATA_KEY_ARTIST)
-            if (nombre == null || autor == null || estado == null) { verso("", "", ""); return }
+            if (nombre == null || autor == null || estado == null) { verso("", "", "♫ Dale play y aquí verás la letra"); return }
             val lineas = Letras.obtener(nombre, autor, duracion()) { mostrarCancion() }
             val i = lineas?.indexOfLast { it.ms <= posicion(estado) + 200 } ?: -1
             fun en(n: Int) = lineas?.getOrNull(n)?.texto?.ifEmpty { "♪" } ?: ""
