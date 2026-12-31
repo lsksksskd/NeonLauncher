@@ -28,7 +28,7 @@ class Escucha : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName == packageName) return
-        if (visible(sbn)) {
+        if (visible(sbn) && !enCurso(sbn)) {
             // Cada mensaje distinto queda en el historial; las repeticiones no vuelven a saltar.
             val texto = sbn.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
             val repetido = historial.any {
@@ -46,6 +46,5 @@ class Escucha : NotificationListenerService() {
         if (enCurso(sbn)) Barra.instancia?.refrescarIsla()
     }
 
-    private fun enCurso(n: StatusBarNotification) = n.notification.category == Notification.CATEGORY_CALL ||
-        n.notification.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER)
+    private fun enCurso(n: StatusBarNotification) = Actividades.tipo(n) != null
 }

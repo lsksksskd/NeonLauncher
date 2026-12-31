@@ -3,6 +3,7 @@ package com.neon.launcher
 import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
 import android.app.Notification
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.content.*
 import android.content.res.ColorStateList
@@ -13,11 +14,13 @@ import android.graphics.drawable.GradientDrawable
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
+import android.media.AudioRecordingConfiguration
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.BatteryManager
+import android.os.Build
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.*
@@ -31,7 +34,10 @@ import java.time.format.DateTimeFormatter
  * abren el panel neón en lugar del de Android.
  */
 class Barra : AccessibilityService() {
-    companion object { var instancia: Barra? = null }
+    companion object {
+        var instancia: Barra? = null
+        private const val BLUETOOTH_BATERIA = "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED"
+    }
 
     private lateinit var ventanas: WindowManager
     private var isla: Isla? = null
@@ -40,21 +46,48 @@ class Barra : AccessibilityService() {
     private var linterna = false
 
     private val pantalla = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) = montar()
+        override fun onReceive(c: Context, i: Intent) {
+            montar()
+            if (i.action == Intent.ACTION_USER_PRESENT && permitido()) isla?.mostrar("🔓", "Desbloqueado")
+        }
     }
     private val estadoLinterna = object : CameraManager.TorchCallback() {
-        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) { linterna = enabled }
+        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+            linterna = enabled
+            isla?.linterna = enabled
+            refrescarIsla()
+        }
+    }
+    private val camarasEnUso = mutableSetOf<String>()
+    private val usoCamara = object : CameraManager.AvailabilityCallback() {
+        override fun onCameraUnavailable(cameraId: String) { camarasEnUso.add(cameraId); privacidad() }
+        override fun onCameraAvailable(cameraId: String) { camarasEnUso.remove(cameraId); privacidad() }
+    }
+    private val usoMicrofono = object : AudioManager.AudioRecordingCallback() {
+        override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
+            isla?.microfono = !configs.isNullOrEmpty()
+            refrescarIsla()
+        }
+    }
+    private fun privacidad() {
+        isla?.camara = camarasEnUso.isNotEmpty()
+        refrescarIsla()
+    }
+    private fun nivelBateria() = getSystemService(BatteryManager::class.java)
+        .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+    private fun nombre(i: Intent): String? {
+        @Suppress("DEPRECATION")
+        val equipo = i.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
+        return runCatching { equipo?.name }.getOrNull()
     }
 
     private val sistema = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             if (isInitialStickyBroadcast || !permitido() || panel != null) return
             when (i.action) {
-                Intent.ACTION_POWER_CONNECTED -> {
-                    val nivel = getSystemService(BatteryManager::class.java)
-                        .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-                    isla?.mostrar("⚡", "$nivel %")
-                }
+                Intent.ACTION_POWER_CONNECTED -> isla?.mostrar("⚡", "Cargando ${nivelBateria()} %")
+                Intent.ACTION_POWER_DISCONNECTED -> isla?.mostrar("🔋", "${nivelBateria()} %")
+                Intent.ACTION_BATTERY_LOW -> isla?.mostrar("🪫", "Batería baja ${nivelBateria()} %")
                 AudioManager.RINGER_MODE_CHANGED_ACTION ->
                     when (getSystemService(AudioManager::class.java).ringerMode) {
                         AudioManager.RINGER_MODE_SILENT -> isla?.mostrar("🔕", "Silencio")
@@ -62,7 +95,17 @@ class Barra : AccessibilityService() {
                         else -> isla?.mostrar("🔔", "Sonido")
                     }
                 Intent.ACTION_HEADSET_PLUG -> if (i.getIntExtra("state", 0) == 1) isla?.mostrar("🎧", "Conectados")
-                BluetoothDevice.ACTION_ACL_CONNECTED -> isla?.mostrar("🎧", "Bluetooth")
+                BluetoothDevice.ACTION_ACL_CONNECTED -> isla?.mostrar("🎧", nombre(i) ?: "Conectado")
+                BluetoothDevice.ACTION_ACL_DISCONNECTED -> isla?.mostrar("🎧", "Desconectado")
+                BLUETOOTH_BATERIA -> {
+                    val nivel = i.getIntExtra("android.bluetooth.device.extra.BATTERY_LEVEL", -1)
+                    if (nivel >= 0) isla?.mostrar("🎧", "${nombre(i) ?: ""} $nivel %")
+                }
+                BluetoothAdapter.ACTION_STATE_CHANGED ->
+                    when (i.getIntExtra(BluetoothAdapter.EXTRA_STATE, 0)) {
+                        BluetoothAdapter.STATE_ON -> isla?.mostrar("🔵", "Bluetooth activado")
+                        BluetoothAdapter.STATE_OFF -> isla?.mostrar("⚪", "Bluetooth apagado")
+                    }
             }
         }
     }
@@ -77,12 +120,16 @@ class Barra : AccessibilityService() {
             addAction(Intent.ACTION_USER_PRESENT)
         })
         getSystemService(CameraManager::class.java).registerTorchCallback(estadoLinterna, null)
-        registerReceiver(sistema, IntentFilter().apply {
-            addAction(Intent.ACTION_POWER_CONNECTED)
-            addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
-            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
-            addAction(Intent.ACTION_HEADSET_PLUG)
-        })
+        val filtro = IntentFilter().apply {
+            listOf(Intent.ACTION_POWER_CONNECTED, Intent.ACTION_POWER_DISCONNECTED, Intent.ACTION_BATTERY_LOW,
+                AudioManager.RINGER_MODE_CHANGED_ACTION, Intent.ACTION_HEADSET_PLUG,
+                BluetoothDevice.ACTION_ACL_CONNECTED, BluetoothDevice.ACTION_ACL_DISCONNECTED,
+                BluetoothAdapter.ACTION_STATE_CHANGED, BLUETOOTH_BATERIA).forEach { addAction(it) }
+        }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(sistema, filtro, Context.RECEIVER_EXPORTED)
+        else registerReceiver(sistema, filtro)
+        getSystemService(CameraManager::class.java).registerAvailabilityCallback(usoCamara, null)
+        getSystemService(AudioManager::class.java).registerAudioRecordingCallback(usoMicrofono, null)
         montar()
     }
 
@@ -92,6 +139,8 @@ class Barra : AccessibilityService() {
             unregisterReceiver(pantalla)
             unregisterReceiver(sistema)
             getSystemService(CameraManager::class.java).unregisterTorchCallback(estadoLinterna)
+            getSystemService(CameraManager::class.java).unregisterAvailabilityCallback(usoCamara)
+            getSystemService(AudioManager::class.java).unregisterAudioRecordingCallback(usoMicrofono)
             desmontar()
         }
         return false
@@ -198,7 +247,7 @@ class Barra : AccessibilityService() {
         runCatching { startActivity(Intent(accion).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }
 
-    private fun alternarLinterna() {
+    fun alternarLinterna() {
         val camaras = getSystemService(CameraManager::class.java)
         runCatching {
             val id = camaras.cameraIdList.first {

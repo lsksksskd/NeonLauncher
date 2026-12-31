@@ -1,15 +1,20 @@
 package com.neon.launcher
 
+import android.Manifest
 import android.app.Notification
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -21,12 +26,10 @@ import android.widget.*
 import kotlin.math.abs
 
 /**
- * Isla sobre la cámara. Tocar abre la app, mantener pulsado expande, deslizar arriba pliega,
- * deslizar a un lado descarta y con dos actividades aparece una segunda burbuja.
+ * Isla sobre la cámara. Tocar abre la app; mantener o deslizar abajo expande; deslizar hacia el
+ * centro contrae; deslizar hacia fuera recupera o cambia de actividad.
  */
 class Isla(private val s: Barra) {
-    private enum class Tipo { LLAMADA, CRONOMETRO, MUSICA }
-
     private val ventanas = s.getSystemService(WindowManager::class.java)
     private val sesiones = s.getSystemService(MediaSessionManager::class.java)
     private val reloj = Handler(Looper.getMainLooper())
@@ -34,14 +37,22 @@ class Isla(private val s: Barra) {
     private var musica: MediaController? = null
     private var aviso: StatusBarNotification? = null
     private var instante: Pair<String, String>? = null
-    private var expandida: Any? = null   // un Tipo o "historial"
+    private var expandida: Any? = null   // un Tipo o "centro"
+    private var preferida: Tipo? = null
+    private val ocultas = mutableSetOf<Tipo>()
+    private var sonandoLlamada: String? = null
     private var escuchando = false
     private var forma = ""
-    private var descartada: String? = null
+    private var firma = ""
     private var arrastrandoBarra = false
 
+    /** Las pone Barra: linterna, cámara y micrófono en uso. */
+    var linterna = false
+    var camara = false
+    var microfono = false
+
     private val cambios = object : MediaController.Callback() {
-        override fun onMetadataChanged(metadata: MediaMetadata?) { descartada = null; s.refrescarIsla() }
+        override fun onMetadataChanged(metadata: MediaMetadata?) { ocultas.remove(Tipo.MUSICA); s.refrescarIsla() }
         override fun onPlaybackStateChanged(state: PlaybackState?) = s.refrescarIsla()
     }
     private val lista = MediaSessionManager.OnActiveSessionsChangedListener { elegir(it); s.refrescarIsla() }
@@ -85,40 +96,89 @@ class Isla(private val s: Barra) {
         reloj.removeCallbacks(avance)
         vista?.let { runCatching { ventanas.removeView(it) } }
         vista = null
+        firma = ""
     }
 
+    // ---------- actividades ----------
+
     private fun activas() = runCatching { Escucha.instancia?.activeNotifications?.toList() }.getOrNull() ?: emptyList()
-    private fun llamada() = activas().firstOrNull { it.notification.category == Notification.CATEGORY_CALL }
-    private fun cronometro() = activas().firstOrNull {
-        it.packageName != s.packageName && it.notification.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) &&
-            it.notification.category != Notification.CATEGORY_CALL
+    private fun aviso(t: Tipo) = activas().firstOrNull { it.packageName != s.packageName && Actividades.tipo(it) == t }
+
+    private fun presentes(): List<Tipo> {
+        val vivos = activas().filter { it.packageName != s.packageName }.mapNotNull { Actividades.tipo(it) }.toSet()
+        return Tipo.values().filter {
+            when (it) {
+                Tipo.TEMPORIZADOR -> Herramientas.fin > 0 || Herramientas.sonando
+                Tipo.CRONOMETRO -> Herramientas.hayCrono || it in vivos
+                Tipo.GRABANDO -> Grabadora.desde > 0
+                Tipo.LINTERNA -> linterna
+                Tipo.MUSICA -> musica?.metadata != null &&
+                    (musica?.playbackState?.state == PlaybackState.STATE_PLAYING || expandida == Tipo.MUSICA)
+                else -> it in vivos
+            }
+        }
     }
-    private fun hayMusica() = musica?.metadata != null &&
-        (musica?.playbackState?.state == PlaybackState.STATE_PLAYING || expandida == Tipo.MUSICA)
+
+    private fun silencio() = s.getSystemService(AudioManager::class.java).ringerMode != AudioManager.RINGER_MODE_NORMAL
+
+    /** Todo lo que cambia el dibujo: si no cambia, no se vuelve a crear la ventana. */
+    private fun huella(actividades: List<Tipo>): String {
+        val avisos = activas().filter { Actividades.tipo(it) != null }.joinToString {
+            val x = it.notification.extras
+            "${it.key}${titulo(it)}${cuerpo(it)}${x.getInt(Notification.EXTRA_PROGRESS)}${it.notification.actions?.size}"
+        }
+        return "$actividades|$avisos|${musica?.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)}|" +
+            "${musica?.playbackState?.state}|$camara$microfono${silencio()}|${Herramientas.fin}|" +
+            "${Herramientas.corriendo}${Herramientas.sonando}|${Escucha.historial.firstOrNull()?.postTime}"
+    }
 
     fun refrescar() {
         conectar()
-        quitar()
-        val actividades = listOfNotNull(
-            Tipo.LLAMADA.takeIf { llamada() != null },
-            Tipo.CRONOMETRO.takeIf { cronometro() != null },
-            Tipo.MUSICA.takeIf { hayMusica() }).filter { it.name != descartada }
+        val presentes = presentes()
+        ocultas.retainAll(presentes.toSet())
+
+        // Una llamada entrante se abre sola, una sola vez.
+        val entrante = aviso(Tipo.LLAMADA)?.takeIf {
+            !it.notification.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) &&
+                (it.notification.fullScreenIntent != null)
+        }
+        if (entrante != null && entrante.key != sonandoLlamada) expandida = Tipo.LLAMADA
+        sonandoLlamada = entrante?.key
+        if (Herramientas.sonando) expandida = Tipo.TEMPORIZADOR
+
+        var actividades = presentes.filter { it !in ocultas }
+        preferida?.let { p -> if (p in actividades) actividades = listOf(p) + (actividades - p) }
         val n = aviso
         val breve = instante
         val abierta = expandida
-        val nueva: View
-        val nombre: String
-        when {
-            abierta == "historial" -> { nueva = historial(); nombre = "historial" }
-            abierta is Tipo && abierta in actividades -> { nueva = grande(abierta); nombre = "grande $abierta" }
-            n != null -> { nueva = banner(n); nombre = "aviso ${n.key}" }
-            breve != null -> { nueva = momento(breve); nombre = "instante ${breve.second}" }
-            actividades.isNotEmpty() -> { nueva = compacta(actividades); nombre = "compacta $actividades" }
-            else -> { nueva = reposo(); nombre = "reposo" }
+        val nombre = when {
+            abierta == "centro" -> "centro"
+            abierta == "minutos" -> "minutos"
+            abierta is Tipo && abierta in presentes -> "grande $abierta"
+            n != null -> "aviso ${n.key}"
+            breve != null -> "instante ${breve.second}"
+            actividades.isNotEmpty() -> "compacta ${actividades.take(2)}"
+            else -> "reposo"
         }
+        val nuevaFirma = nombre + huella(actividades)
+        if (nuevaFirma == firma && vista != null) return
+        quitar()
+        firma = nuevaFirma
+
+        barra = null
+        val nueva: View = when {
+            abierta == "centro" -> centro()
+            abierta == "minutos" -> minutosTemporizador()
+            abierta is Tipo && abierta in presentes -> grande(abierta, presentes)
+            n != null -> banner(n)
+            breve != null -> momento(breve)
+            actividades.isNotEmpty() -> compacta(actividades)
+            else -> reposo()
+        }
+        val corte = recorte()
         val params = s.parametros(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)
-            .apply { y = dp(4) }
+            .apply { y = if (corte == null) dp(4) else maxOf(0, corte.centerY() - dp(PILDORA) / 2) }
         runCatching { ventanas.addView(nueva, params); vista = nueva }
         if (nombre != forma) {
             forma = nombre
@@ -134,8 +194,21 @@ class Isla(private val s: Barra) {
 
     // ---------- piezas ----------
 
+    private val PILDORA = 30
+
     private fun dp(v: Int) = s.dp(v)
     private fun color() = s.color()
+    private val gris = 0xFFB0B0B8.toInt()
+    private val verde = 0xFF30D158.toInt()
+    private val naranja = 0xFFFF9F0A.toInt()
+    private val rojo = 0xFFFF453A.toInt()
+
+    /** Agujero de la cámara, para rodearlo con la isla. */
+    private fun recorte(): Rect? = runCatching {
+        ventanas.maximumWindowMetrics.windowInsets.displayCutout?.boundingRectTop?.takeIf { !it.isEmpty }
+    }.getOrNull()
+
+    private fun huecoCamara() = maxOf(dp(52), (recorte()?.width() ?: 0) + dp(16))
 
     private fun fondo(radio: Int) = GradientDrawable().apply {
         setColor(Color.BLACK)
@@ -161,17 +234,47 @@ class Isla(private val s: Barra) {
         scaleType = ImageView.ScaleType.CENTER_CROP
     }
 
-    private fun contador(n: StatusBarNotification, tam: Float) = Chronometer(s).apply {
-        val abajo = n.notification.extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN)
-        base = SystemClock.elapsedRealtime() + (n.notification.`when` - System.currentTimeMillis())
-        isCountDown = abajo
-        textSize = tam
-        setTextColor(0xFFFF9F0A.toInt())
-        start()
+    private fun punto(c: Int) = View(s).apply {
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(c) }
     }
 
-    /** Gestos comunes. Deslizar abajo sobre la isla plegada sigue abriendo el panel. */
-    private fun gestos(v: View, tocar: () -> Unit, mantener: () -> Unit, lado: () -> Unit = {}) {
+    /** Puntos de privacidad: verde cámara, naranja micrófono. Siempre con tamaño fijo. */
+    private fun privacidad(fila: LinearLayout) {
+        listOfNotNull(verde.takeIf { camara }, naranja.takeIf { microfono }).forEach {
+            fila.addView(punto(it), LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginStart = dp(5) })
+        }
+    }
+
+    private fun crono(base: Long, atras: Boolean, tam: Float, c: Int, corre: Boolean = true) = Chronometer(s).apply {
+        this.base = base
+        isCountDown = atras
+        textSize = tam
+        setTextColor(c)
+        if (corre) start()
+    }
+
+    private fun contador(n: StatusBarNotification, tam: Float) = crono(
+        SystemClock.elapsedRealtime() + (n.notification.`when` - System.currentTimeMillis()),
+        n.notification.extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN), tam, naranja)
+
+    private fun cronoPropio(tam: Float) = crono(SystemClock.elapsedRealtime() - Herramientas.transcurrido(),
+        false, tam, naranja, Herramientas.corriendo)
+
+    private fun porcentaje(n: StatusBarNotification): String {
+        val x = n.notification.extras
+        val max = x.getInt(Notification.EXTRA_PROGRESS_MAX)
+        return if (max > 0) "${x.getInt(Notification.EXTRA_PROGRESS) * 100L / max} %" else ""
+    }
+
+    /** Icono grande de la notificación: en los mapas es la flecha del próximo giro. */
+    private fun imagenAviso(n: StatusBarNotification) = ImageView(s).apply {
+        val grande = runCatching { n.notification.getLargeIcon()?.loadDrawable(s) }.getOrNull()
+        setImageDrawable(grande ?: runCatching { s.packageManager.getApplicationIcon(n.packageName) }.getOrNull())
+    }
+
+    /** Gestos comunes de la isla plegada. */
+    private fun gestos(v: View, tocar: () -> Unit, mantener: () -> Unit,
+                       lado: (haciaCentro: Boolean) -> Unit = {}) {
         var x0 = 0f
         var y0 = 0f
         var hecho = false
@@ -182,13 +285,13 @@ class Isla(private val s: Barra) {
                 MotionEvent.ACTION_MOVE -> if (!hecho) {
                     val dx = e.rawX - x0
                     val dy = e.rawY - y0
-                    if (abs(dx) > dp(30) || abs(dy) > dp(20)) {
+                    if (abs(dx) > dp(24) || abs(dy) > dp(18)) {
                         hecho = true
                         reloj.removeCallbacks(largo)
                         when {
-                            abs(dx) > abs(dy) -> lado()
+                            abs(dx) > abs(dy) -> lado(dx * (s.resources.displayMetrics.widthPixels / 2 - x0) > 0)
                             dy < 0 -> { expandida = null; aviso = null; instante = null; s.refrescarIsla() }
-                            else -> s.abrirPanel()
+                            else -> mantener()
                         }
                     }
                 }
@@ -202,7 +305,7 @@ class Isla(private val s: Barra) {
 
     private fun expandir(que: Any) {
         expandida = que
-        temporizar(plegar, 8000)
+        if (que == Tipo.LLAMADA) reloj.removeCallbacks(plegar) else temporizar(plegar, 10000)
         s.refrescarIsla()
     }
 
@@ -215,17 +318,70 @@ class Isla(private val s: Barra) {
 
     private fun abrirApp(paquete: String?) {
         val i = paquete?.let { s.packageManager.getLaunchIntentForPackage(it) } ?: return
+        expandida = null
         runCatching { s.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        s.refrescarIsla()
+    }
+
+    private fun abrir(t: Tipo) {
+        if (t == Tipo.MUSICA) return abrirApp(musica?.packageName)
+        val n = aviso(t)
+        if (n != null) abrirAviso(n) else expandir(t)
     }
 
     // ---------- estados ----------
 
-    // Debe ser un contenedor: un View vacío con "wrap_content" ocupa toda la pantalla.
-    private fun reposo() = FrameLayout(s).apply {
+    // Contenedor y no View: un View vacío con "wrap_content" ocupa toda la pantalla.
+    private fun reposo() = LinearLayout(s).apply {
+        gravity = Gravity.CENTER
         background = fondo(22)
-        minimumWidth = dp(92)
-        minimumHeight = dp(24)
-        gestos(this, { expandir("historial") }, { expandir("historial") })
+        minimumWidth = dp(96)
+        minimumHeight = dp(PILDORA)
+        if (silencio()) {
+            setPadding(dp(8), 0, dp(8), 0)
+            addView(letras("🔕", 10f))
+            addView(View(s), LinearLayout.LayoutParams(huecoCamara(), 1))
+        }
+        privacidad(this)
+        gestos(this, { expandir("centro") }, { expandir("centro") }, { ocultas.clear(); s.refrescarIsla() })
+    }
+
+    /** Lo que se ve a cada lado de la cámara. */
+    private fun lados(t: Tipo): Pair<View, View> = when (t) {
+        Tipo.LLAMADA -> {
+            val n = aviso(t)
+            letras("📞", 13f) to if (n != null && n.notification.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER))
+                contador(n, 12f).also { it.setTextColor(verde) } else letras("Llamada", 12f, verde)
+        }
+        Tipo.NAVEGACION -> {
+            val n = aviso(t)
+            (n?.let { imagenAviso(it) } ?: letras("🧭", 13f)) to
+                letras(n?.let { titulo(it) } ?: "", 12f, verde).also { it.maxWidth = dp(90) }
+        }
+        Tipo.TEMPORIZADOR -> letras("⏲", 13f) to
+            if (Herramientas.sonando) letras("¡Tiempo!", 12f, naranja) else crono(Herramientas.fin, true, 12f, naranja)
+        Tipo.CRONOMETRO -> letras("⏱", 13f) to
+            (if (Herramientas.hayCrono) cronoPropio(12f) else aviso(t)?.let { contador(it, 12f) } ?: letras("", 12f))
+        Tipo.GRABANDO -> letras("🎙", 13f) to crono(Grabadora.desde, false, 12f, rojo)
+        Tipo.PANTALLA -> letras("⏺", 13f, rojo) to letras("Pantalla", 12f, rojo)
+        Tipo.VIAJE -> {
+            val n = aviso(t)
+            (n?.let { imagenApp(it.packageName) } ?: letras("🚗", 13f)) to
+                letras(n?.let { titulo(it) } ?: "", 12f, color()).also { it.maxWidth = dp(90) }
+        }
+        Tipo.PROGRESO -> {
+            val n = aviso(t)
+            (n?.let { imagenApp(it.packageName) } ?: letras("⇅", 13f)) to
+                letras(n?.let { porcentaje(it) } ?: "", 12f, color())
+        }
+        Tipo.LINTERNA -> letras("🔦", 13f) to letras("Encendida", 12f, 0xFFFFD60A.toInt())
+        Tipo.MUSICA -> caratula() to Ecualizador(s, color()).also { it.activo = true }
+    }
+
+    private fun tamano(v: View) = when (v) {
+        is ImageView -> LinearLayout.LayoutParams(dp(20), dp(20))
+        is Ecualizador -> LinearLayout.LayoutParams(dp(18), dp(14))
+        else -> LinearLayout.LayoutParams(-2, -2)
     }
 
     private fun compacta(actividades: List<Tipo>): View {
@@ -234,42 +390,32 @@ class Isla(private val s: Barra) {
         val pildora = LinearLayout(s).apply {
             gravity = Gravity.CENTER_VERTICAL
             background = fondo(22)
-            minimumHeight = dp(26)
+            minimumHeight = dp(PILDORA)
             setPadding(dp(10), dp(2), dp(10), dp(2))
         }
-        val camara = View(s)
-        when (principal) {
-            Tipo.LLAMADA -> {
-                pildora.addView(letras("📞", 13f))
-                pildora.addView(camara, dp(52), 1)
-                val n = llamada()
-                if (n != null && n.notification.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER))
-                    pildora.addView(contador(n, 12f))
-                else pildora.addView(letras("Llamada", 12f, 0xFF30D158.toInt()))
-            }
-            Tipo.CRONOMETRO -> {
-                pildora.addView(letras("⏱", 13f))
-                pildora.addView(camara, dp(52), 1)
-                cronometro()?.let { pildora.addView(contador(it, 12f)) }
-            }
-            Tipo.MUSICA -> {
-                pildora.addView(caratula(), dp(20), dp(20))
-                pildora.addView(camara, dp(52), 1)
-                pildora.addView(Ecualizador(s, color()).also { it.activo = true }, dp(18), dp(14))
-            }
-        }
-        val paquete = when (principal) {
-            Tipo.LLAMADA -> llamada()?.packageName
-            Tipo.CRONOMETRO -> cronometro()?.packageName
-            Tipo.MUSICA -> musica?.packageName
-        }
-        gestos(pildora, { abrirApp(paquete) }, { expandir(principal) }, { descartada = principal.name; s.refrescarIsla() })
+        val (izquierda, derecha) = lados(principal)
+        pildora.addView(izquierda, tamano(izquierda))
+        pildora.addView(View(s), LinearLayout.LayoutParams(huecoCamara(), 1))
+        pildora.addView(derecha, tamano(derecha))
+        privacidad(pildora)
+        gestos(pildora, { abrir(principal) }, { expandir(principal) }, { haciaCentro ->
+            if (haciaCentro) ocultas.add(principal)
+            else if (ocultas.isNotEmpty()) ocultas.clear()
+            else preferida = actividades.getOrNull(1)
+            s.refrescarIsla()
+        })
         fila.addView(pildora)
         actividades.getOrNull(1)?.let { otra ->
-            val burbuja = FrameLayout(s).apply { background = fondo(14); setPadding(dp(4), dp(4), dp(4), dp(4)) }
-            if (otra == Tipo.MUSICA) burbuja.addView(caratula(), FrameLayout.LayoutParams(dp(18), dp(18)))
-            else burbuja.addView(letras(if (otra == Tipo.CRONOMETRO) "⏱" else "📞", 12f), FrameLayout.LayoutParams(dp(18), dp(18)))
-            gestos(burbuja, { expandir(otra) }, { expandir(otra) })
+            val burbuja = LinearLayout(s).apply {
+                gravity = Gravity.CENTER
+                background = fondo(15)
+                minimumWidth = dp(PILDORA)
+                minimumHeight = dp(PILDORA)
+            }
+            val icono = lados(otra).first
+            burbuja.addView(icono, tamano(icono))
+            // Tocar la burbuja intercambia las dos actividades.
+            gestos(burbuja, { preferida = otra; s.refrescarIsla() }, { expandir(otra) })
             fila.addView(burbuja, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
         }
         return fila
@@ -278,45 +424,95 @@ class Isla(private val s: Barra) {
     private fun tarjeta() = LinearLayout(s).apply {
         orientation = LinearLayout.VERTICAL
         background = fondo(34)
-        setPadding(dp(18), s.altoBarra(), dp(18), dp(14))
+        setPadding(dp(18), s.altoBarra() + dp(4), dp(18), dp(14))
         minimumWidth = s.resources.displayMetrics.widthPixels - dp(20)
     }
 
     private fun ancho() = s.resources.displayMetrics.widthPixels - dp(20)
+    private fun dentro() = ancho() - dp(36)
 
     private fun momento(dato: Pair<String, String>) = LinearLayout(s).apply {
         gravity = Gravity.CENTER_VERTICAL
         background = fondo(22)
-        minimumHeight = dp(28)
+        minimumHeight = dp(PILDORA)
         setPadding(dp(12), dp(2), dp(12), dp(2))
-        addView(letras(dato.first, 13f))
-        addView(View(s), dp(52), 1)
-        addView(letras(dato.second, 12f, color()))
+        val icono = letras(dato.first, 14f)
+        addView(icono)
+        addView(View(s), LinearLayout.LayoutParams(huecoCamara(), 1))
+        addView(letras(dato.second, 12f, color()).also { it.maxWidth = dp(120) })
+        privacidad(this)
+        // Animación del icono, al estilo de la confirmación de desbloqueo.
+        icono.scaleX = 0f
+        icono.scaleY = 0f
+        icono.animate().scaleX(1f).scaleY(1f).rotationBy(360f).setDuration(450)
+            .setInterpolator(OvershootInterpolator()).start()
     }
 
     private fun banner(n: StatusBarNotification): View {
         val caja = tarjeta()
-        caja.addView(filaAviso(n.packageName, titulo(n), cuerpo(n)), ancho() - dp(36), -2)
-        gestos(caja, { abrirAviso(n) }, { expandir("historial") }, { aviso = null; s.refrescarIsla() })
+        if (Actividades.esPago(n)) caja.addView(letras("💳  Aviso de pago", 13f, verde))
+        caja.addView(filaAviso(n.packageName, titulo(n), cuerpo(n)), dentro(), -2)
+        gestos(caja, { abrirAviso(n) }, { expandir("centro") }, { aviso = null; s.refrescarIsla() })
         return caja
     }
 
     private fun titulo(n: StatusBarNotification) = n.notification.extras.getCharSequence(Notification.EXTRA_TITLE) ?: ""
     private fun cuerpo(n: StatusBarNotification) = n.notification.extras.getCharSequence(Notification.EXTRA_TEXT) ?: ""
 
-    private fun filaAviso(paquete: String, titulo: CharSequence, texto: CharSequence) = LinearLayout(s).apply {
+    private fun filaAviso(paquete: String, titulo: CharSequence, texto: CharSequence,
+                          imagen: View = imagenApp(paquete)) = LinearLayout(s).apply {
         gravity = Gravity.CENTER_VERTICAL
-        addView(imagenApp(paquete), dp(34), dp(34))
+        addView(imagen, dp(38), dp(38))
         val columna = LinearLayout(s).apply { orientation = LinearLayout.VERTICAL }
-        columna.addView(letras(titulo, 14f))
-        columna.addView(letras(texto, 13f, 0xFFB0B0B8.toInt(), 2))
-        addView(columna, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12) })
+        columna.addView(letras(titulo, 15f))
+        columna.addView(letras(texto, 13f, gris, 2))
+        addView(columna, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12); marginEnd = dp(8) })
     }
 
-    private fun historial(): View {
+    private fun botones(caja: LinearLayout, lista: List<Pair<CharSequence, () -> Unit>>, tam: Float = 15f) {
+        val fila = LinearLayout(s)
+        lista.forEach { (nombre, accion) ->
+            fila.addView(letras(nombre, tam, color(), 2).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(2), dp(12), dp(2), dp(10))
+                setOnClickListener { accion() }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        caja.addView(fila, dentro(), -2)
+    }
+
+    private fun identificarCancion() {
+        val google = Intent("com.google.android.googlequicksearchbox.MUSIC_SEARCH")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        expandida = null
+        if (runCatching { s.startActivity(google) }.isSuccess) return s.refrescarIsla()
+        if (s.packageManager.getLaunchIntentForPackage("com.shazam.android") != null) abrirApp("com.shazam.android")
+        else mostrar("🔎", "Instala Shazam")
+    }
+
+    private fun puente(que: String) {
+        expandida = null
+        runCatching {
+            s.startActivity(Intent(s, Puente::class.java).putExtra("que", que).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        s.refrescarIsla()
+    }
+
+    /** Centro de la isla: herramientas e historial de mensajes. */
+    private fun centro(): View {
         val caja = tarjeta()
+        botones(caja, listOf<Pair<CharSequence, () -> Unit>>(
+            "⏱\nCrono" to { Herramientas.iniciarCrono(); expandir(Tipo.CRONOMETRO) },
+            "⏲\nTimer" to { expandir("minutos") },
+            "🎙\nGrabar" to { puente("grabar") },
+            "🔎\nCanción" to { identificarCancion() },
+            "🔦\nLinterna" to { s.alternarLinterna(); plegar.run() }), 12f)
+        if (Build.VERSION.SDK_INT >= 31 &&
+            s.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED)
+            botones(caja, listOf<Pair<CharSequence, () -> Unit>>("🎧 Activar avisos de auriculares" to { puente("bluetooth") }), 13f)
         val filas = LinearLayout(s).apply { orientation = LinearLayout.VERTICAL }
-        if (Escucha.historial.isEmpty()) filas.addView(letras("Aún no llegó ningún mensaje", 13f, 0xFFB0B0B8.toInt()))
+        if (Escucha.historial.isEmpty()) filas.addView(letras(
+            if (Escucha.instancia == null) "Activa el acceso a notificaciones" else "Aún no llegó ningún mensaje", 13f, gris))
         Escucha.historial.forEach { n ->
             val fila = filaAviso(n.packageName, titulo(n), cuerpo(n))
             fila.setPadding(0, dp(8), 0, dp(8))
@@ -325,14 +521,22 @@ class Isla(private val s: Barra) {
         }
         val scroll = ScrollView(s).apply {
             addView(filas)
-            setOnTouchListener { _, _ -> temporizar(plegar, 8000); false }
+            setOnTouchListener { _, _ -> temporizar(plegar, 10000); false }
         }
-        caja.addView(scroll, ancho() - dp(36), if (Escucha.historial.size > 4) dp(280) else -2)
-        caja.addView(letras("⌃ Cerrar", 13f, color()).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(10), 0, 0)
-            setOnClickListener { plegar.run() }
-        }, ancho() - dp(36), -2)
+        caja.addView(scroll, dentro(), if (Escucha.historial.size > 4) dp(260) else -2)
+        botones(caja, listOf<Pair<CharSequence, () -> Unit>>("⌃ Cerrar" to { plegar.run() }), 13f)
+        caja.setOnTouchListener { _, e -> if (e.action == MotionEvent.ACTION_OUTSIDE) plegar.run(); false }
+        return caja
+    }
+
+    private fun minutosTemporizador(): View {
+        val caja = tarjeta()
+        caja.addView(letras("⏲ Temporizador", 15f))
+        listOf(listOf(1, 3, 5), listOf(10, 30, 60)).forEach { grupo ->
+            botones(caja, grupo.map { m ->
+                "$m min" to { Herramientas.temporizador(s.applicationContext, m); expandida = null; s.refrescarIsla() }
+            }, 18f)
+        }
         caja.setOnTouchListener { _, e -> if (e.action == MotionEvent.ACTION_OUTSIDE) plegar.run(); false }
         return caja
     }
@@ -341,89 +545,144 @@ class Isla(private val s: Barra) {
     private var antes: TextView? = null
     private var despues: TextView? = null
 
-    private fun grande(tipo: Tipo): View {
+    private fun reproductor(caja: LinearLayout) {
+        val d = musica?.metadata
+        val cabecera = LinearLayout(s).apply { gravity = Gravity.CENTER_VERTICAL }
+        cabecera.addView(caratula(), dp(58), dp(58))
+        val columna = LinearLayout(s).apply { orientation = LinearLayout.VERTICAL }
+        columna.addView(letras(d?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "", 16f))
+        columna.addView(letras(d?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: "", 13f, gris))
+        cabecera.addView(columna, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12); marginEnd = dp(8) })
+        val sonando = musica?.playbackState?.state == PlaybackState.STATE_PLAYING
+        cabecera.addView(Ecualizador(s, color()).also { it.activo = sonando }, dp(22), dp(18))
+        cabecera.setOnClickListener { abrirApp(musica?.packageName) }
+        caja.addView(cabecera, dentro(), -2)
+
+        val linea = LinearLayout(s).apply { gravity = Gravity.CENTER_VERTICAL }
+        antes = letras("0:00", 11f, gris)
+        despues = letras("0:00", 11f, gris)
+        barra = SeekBar(s).apply {
+            max = 1000
+            progressTintList = ColorStateList.valueOf(Color.WHITE)
+            thumbTintList = ColorStateList.valueOf(Color.WHITE)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(b: SeekBar?, v: Int, u: Boolean) {}
+                override fun onStartTrackingTouch(b: SeekBar?) { arrastrandoBarra = true; reloj.removeCallbacks(plegar) }
+                override fun onStopTrackingTouch(b: SeekBar) {
+                    arrastrandoBarra = false
+                    musica?.transportControls?.seekTo(duracion() * b.progress / 1000)
+                    temporizar(plegar, 10000)
+                }
+            })
+        }
+        linea.addView(antes)
+        linea.addView(barra, LinearLayout.LayoutParams(0, dp(34), 1f))
+        linea.addView(despues)
+        caja.addView(linea, dentro(), -2)
+
+        fun control(accion: () -> Unit): () -> Unit = { accion(); temporizar(plegar, 10000) }
+        val lista = mutableListOf<Pair<CharSequence, () -> Unit>>(
+            "⏮︎" to control { musica?.transportControls?.skipToPrevious() },
+            (if (sonando) "⏸︎" else "▶︎") to control {
+                if (sonando) musica?.transportControls?.pause() else musica?.transportControls?.play()
+            },
+            "⏭︎" to control { musica?.transportControls?.skipToNext() })
+        // Podcasts y audios largos: saltos de 15 y 30 segundos.
+        if (duracion() > 20 * 60_000 || musica?.packageName?.contains("podcast") == true) {
+            lista.add(1, "−15" to control { saltar(-15_000) })
+            lista.add(3, "+30" to control { saltar(30_000) })
+        }
+        botones(caja, lista, 24f)
+    }
+
+    private fun posicion(): Long {
+        val estado = musica?.playbackState ?: return 0
+        val extra = if (estado.state == PlaybackState.STATE_PLAYING)
+            ((SystemClock.elapsedRealtime() - estado.lastPositionUpdateTime) * estado.playbackSpeed).toLong() else 0L
+        return estado.position + extra
+    }
+
+    private fun saltar(ms: Long) { musica?.transportControls?.seekTo((posicion() + ms).coerceAtLeast(0)) }
+
+    private fun grande(tipo: Tipo, presentes: List<Tipo>): View {
         val caja = tarjeta()
-        val dentro = ancho() - dp(36)
         when (tipo) {
-            Tipo.MUSICA -> {
-                val d = musica?.metadata
-                val cabecera = LinearLayout(s).apply { gravity = Gravity.CENTER_VERTICAL }
-                cabecera.addView(caratula(), dp(58), dp(58))
-                val columna = LinearLayout(s).apply { orientation = LinearLayout.VERTICAL }
-                columna.addView(letras(d?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "", 16f))
-                columna.addView(letras(d?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: "", 13f, 0xFFB0B0B8.toInt()))
-                cabecera.addView(columna, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12); marginEnd = dp(8) })
-                cabecera.addView(Ecualizador(s, color()).also { it.activo = true }, dp(22), dp(18))
-                cabecera.setOnClickListener { expandida = null; abrirApp(musica?.packageName); s.refrescarIsla() }
-                caja.addView(cabecera, dentro, -2)
-
-                val linea = LinearLayout(s).apply { gravity = Gravity.CENTER_VERTICAL }
-                antes = letras("0:00", 11f, 0xFFB0B0B8.toInt())
-                despues = letras("0:00", 11f, 0xFFB0B0B8.toInt())
-                barra = SeekBar(s).apply {
-                    max = 1000
-                    progressTintList = ColorStateList.valueOf(Color.WHITE)
-                    thumbTintList = ColorStateList.valueOf(Color.WHITE)
-                    setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                        override fun onProgressChanged(b: SeekBar?, v: Int, u: Boolean) {}
-                        override fun onStartTrackingTouch(b: SeekBar?) { arrastrandoBarra = true; reloj.removeCallbacks(plegar) }
-                        override fun onStopTrackingTouch(b: SeekBar) {
-                            arrastrandoBarra = false
-                            musica?.transportControls?.seekTo(duracion() * b.progress / 1000)
-                            temporizar(plegar, 8000)
-                        }
-                    })
-                }
-                linea.addView(antes)
-                linea.addView(barra, LinearLayout.LayoutParams(0, dp(34), 1f))
-                linea.addView(despues)
-                caja.addView(linea, dentro, -2)
-
-                val botones = LinearLayout(s)
-                val sonando = musica?.playbackState?.state == PlaybackState.STATE_PLAYING
-                listOf("⏮︎", if (sonando) "⏸︎" else "▶︎", "⏭︎").forEachIndexed { i, simbolo ->
-                    botones.addView(letras(simbolo, 28f).apply {
-                        gravity = Gravity.CENTER
-                        setOnClickListener {
-                            val c = musica?.transportControls
-                            if (i == 0) c?.skipToPrevious() else if (i == 2) c?.skipToNext()
-                            else if (sonando) c?.pause() else c?.play()
-                            temporizar(plegar, 8000)
-                        }
-                    }, LinearLayout.LayoutParams(0, dp(50), 1f))
-                }
-                caja.addView(botones, dentro, -2)
+            Tipo.MUSICA -> reproductor(caja)
+            Tipo.TEMPORIZADOR -> {
+                caja.addView(if (Herramientas.sonando) letras("⏲ ¡Tiempo cumplido!", 26f, naranja)
+                    else crono(Herramientas.fin, true, 40f, naranja))
+                botones(caja, listOf<Pair<CharSequence, () -> Unit>>(
+                    (if (Herramientas.sonando) "Detener" else "Cancelar") to {
+                        expandida = null; Herramientas.cancelarTemporizador(s.applicationContext)
+                    }))
             }
-            Tipo.LLAMADA, Tipo.CRONOMETRO -> {
-                val n = if (tipo == Tipo.LLAMADA) llamada() else cronometro()
-                if (n != null) {
-                    val fila = filaAviso(n.packageName, titulo(n), cuerpo(n))
-                    fila.setOnClickListener { abrirAviso(n) }
-                    if (tipo == Tipo.CRONOMETRO) fila.addView(contador(n, 26f))
-                    caja.addView(fila, dentro, -2)
-                    // Botones de la propia notificación: contestar, colgar, pausar…
-                    val botones = LinearLayout(s)
-                    n.notification.actions?.filter { it.remoteInputs == null }?.take(3)?.forEach { a ->
-                        botones.addView(letras(a.title ?: "", 14f, color()).apply {
-                            gravity = Gravity.CENTER
-                            setPadding(0, dp(14), 0, dp(6))
-                            setOnClickListener { runCatching { a.actionIntent.send() } }
-                        }, LinearLayout.LayoutParams(0, -2, 1f))
-                    }
-                    caja.addView(botones, dentro, -2)
-                }
+            Tipo.CRONOMETRO -> if (Herramientas.hayCrono) {
+                caja.addView(cronoPropio(40f))
+                botones(caja, listOf<Pair<CharSequence, () -> Unit>>(
+                    (if (Herramientas.corriendo) "Pausar" else "Seguir") to {
+                        if (Herramientas.corriendo) Herramientas.pausarCrono() else Herramientas.iniciarCrono()
+                        temporizar(plegar, 10000)
+                    },
+                    "Borrar" to { expandida = null; Herramientas.borrarCrono() }))
+            } else aviso(tipo)?.let { tarjetaAviso(caja, it, contador(it, 24f)) }
+            Tipo.GRABANDO -> {
+                caja.addView(letras("🎙 Grabando nota de voz", 15f))
+                caja.addView(crono(Grabadora.desde, false, 40f, rojo))
+                botones(caja, listOf<Pair<CharSequence, () -> Unit>>("⏹ Detener y guardar" to {
+                    expandida = null
+                    s.stopService(Intent(s, Grabadora::class.java))
+                    Unit
+                }))
+            }
+            Tipo.LINTERNA -> {
+                caja.addView(letras("🔦 Linterna encendida", 18f, 0xFFFFD60A.toInt()))
+                botones(caja, listOf<Pair<CharSequence, () -> Unit>>("Apagar" to { expandida = null; s.alternarLinterna() }))
+            }
+            else -> aviso(tipo)?.let {
+                tarjetaAviso(caja, it, if (tipo == Tipo.LLAMADA &&
+                    it.notification.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER)) contador(it, 20f) else null)
             }
         }
+        if (presentes.size > 1) caja.addView(letras(presentes.joinToString("  ") { if (it == tipo) "●" else "○" },
+            11f, gris).apply { gravity = Gravity.CENTER }, dentro(), -2)
         caja.setOnTouchListener(object : View.OnTouchListener {
+            var x0 = 0f
             var y0 = 0f
             override fun onTouch(v: View, e: MotionEvent): Boolean {
-                if (e.action == MotionEvent.ACTION_DOWN) y0 = e.rawY
-                if (e.action == MotionEvent.ACTION_OUTSIDE || (e.action == MotionEvent.ACTION_UP && y0 - e.rawY > dp(20)))
-                    plegar.run()
+                if (e.action == MotionEvent.ACTION_DOWN) { x0 = e.rawX; y0 = e.rawY }
+                if (e.action == MotionEvent.ACTION_OUTSIDE) plegar.run()
+                if (e.action == MotionEvent.ACTION_UP) {
+                    val dx = e.rawX - x0
+                    if (y0 - e.rawY > dp(20)) plegar.run()
+                    else if (abs(dx) > dp(40)) {
+                        val haciaCentro = dx * (s.resources.displayMetrics.widthPixels / 2 - x0) > 0
+                        if (haciaCentro) plegar.run()
+                        else expandir(presentes[(presentes.indexOf(tipo) + 1) % presentes.size])
+                    }
+                }
                 return true
             }
         })
         return caja
+    }
+
+    /** Actividad de otra app: su texto, su barra de avance y sus propios botones. */
+    private fun tarjetaAviso(caja: LinearLayout, n: StatusBarNotification, extra: View?) {
+        val fila = filaAviso(n.packageName, titulo(n), cuerpo(n), imagenAviso(n))
+        fila.setOnClickListener { abrirAviso(n) }
+        extra?.let { fila.addView(it) }
+        caja.addView(fila, dentro(), -2)
+        val x = n.notification.extras
+        val max = x.getInt(Notification.EXTRA_PROGRESS_MAX)
+        if (max > 0) caja.addView(ProgressBar(s, null, android.R.attr.progressBarStyleHorizontal).apply {
+            this.max = max
+            progress = x.getInt(Notification.EXTRA_PROGRESS)
+            progressTintList = ColorStateList.valueOf(color())
+        }, dentro(), dp(18))
+        val acciones = n.notification.actions?.filter { it.remoteInputs == null }?.take(3) ?: emptyList()
+        if (acciones.isNotEmpty()) botones(caja, acciones.map { a ->
+            (a.title ?: "") to { runCatching { a.actionIntent.send() }; Unit }
+        })
     }
 
     private fun duracion() = musica?.metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
@@ -432,12 +691,9 @@ class Isla(private val s: Barra) {
     private val avance = object : Runnable {
         override fun run() {
             if (expandida != Tipo.MUSICA) return
-            val estado = musica?.playbackState ?: return
             val total = duracion()
             if (total <= 0) return
-            val extra = if (estado.state == PlaybackState.STATE_PLAYING)
-                ((SystemClock.elapsedRealtime() - estado.lastPositionUpdateTime) * estado.playbackSpeed).toLong() else 0L
-            val ahora = (estado.position + extra).coerceIn(0, total)
+            val ahora = posicion().coerceIn(0, total)
             if (!arrastrandoBarra) barra?.progress = (ahora * 1000 / total).toInt()
             antes?.text = minutos(ahora)
             despues?.text = "-" + minutos(total - ahora)
