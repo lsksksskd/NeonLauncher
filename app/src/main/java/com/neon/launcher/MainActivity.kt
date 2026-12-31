@@ -1,211 +1,358 @@
 package com.neon.launcher
 
-import android.animation.ObjectAnimator
-import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.*
+import android.content.res.ColorStateList
 import android.graphics.*
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.media.AudioManager
 import android.os.BatteryManager
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextUtils
+import android.text.TextWatcher
 import android.view.*
+import android.view.animation.OvershootInterpolator
+import android.view.inputmethod.InputMethodManager
 import android.widget.*
+import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.abs
 
-private class Momento(val id: String, val saludo: String, val c1: Int, val c2: Int)
-private class App(val nombre: String, val comp: ComponentName, val icono: android.graphics.drawable.Drawable)
+private class Momento(val id: String, val saludo: String, val titulo: String, val c1: Int, val c2: Int, val sugeridas: List<String>)
+private class App(val nombre: String, val comp: ComponentName, val icono: Drawable)
 
 class MainActivity : Activity() {
-    private val manana = Momento("manana", "Buenos días", 0xFF00F0FF.toInt(), 0xFF3A6BFF.toInt())
-    private val tarde = Momento("tarde", "Buenas tardes", 0xFFFF2BD6.toInt(), 0xFFFF8A00.toInt())
-    private val noche = Momento("noche", "Buenas noches", 0xFF39FF14.toInt(), 0xFF8A5CFF.toInt())
+    private val manana = Momento("manana", "Buenos días", "PARA EMPEZAR", 0xFF00F0FF.toInt(), 0xFF3A6BFF.toInt(), listOf(
+        "com.whatsapp", "com.google.android.gm", "com.google.android.calendar", "com.xiaomi.calendar",
+        "com.google.android.apps.maps", "com.android.chrome", "com.google.android.deskclock", "com.android.deskclock",
+        "com.miui.weather2", "com.facebook.katana", "com.spotify.music", "com.miui.notes"))
+    private val tarde = Momento("tarde", "Buenas tardes", "TU TARDE", 0xFFFF2BD6.toInt(), 0xFFFF8A00.toInt(), listOf(
+        "com.whatsapp", "com.zhiliaoapp.musically", "com.instagram.android", "com.facebook.katana",
+        "com.spotify.music", "com.android.chrome", "org.telegram.messenger", "com.google.android.youtube",
+        "com.miui.gallery", "com.google.android.apps.photos", "com.android.camera", "com.miui.calculator"))
+    private val noche = Momento("noche", "Buenas noches", "MODO NOCHE", 0xFF39FF14.toInt(), 0xFF8A5CFF.toInt(), listOf(
+        "com.google.android.youtube", "com.netflix.mediaclient", "com.discord", "com.dts.freefireth",
+        "com.mobile.legends", "com.roblox.client", "com.zhiliaoapp.musically", "com.spotify.music",
+        "com.tencent.ig", "com.supercell.clashroyale", "com.google.android.deskclock", "com.android.deskclock",
+        "com.instagram.android", "com.miui.gallery"))
+    private val dockSugeridas = listOf(
+        listOf("com.google.android.dialer", "com.android.contacts", "com.android.dialer"),
+        listOf("com.whatsapp", "com.google.android.apps.messaging", "com.android.mms"),
+        listOf("com.android.chrome", "com.mi.globalbrowser"),
+        listOf("com.android.camera", "com.google.android.GoogleCamera"))
 
-    private var pagina = 0
-    private var cajon = false
-    private var bateria = 0
+    private var lista: List<App>? = null
+    private var momentoActual: Momento? = null
+    private var cajon: View? = null
+    private var reloj: TextView? = null
+    private var fecha: TextView? = null
+    private var bateria: TextView? = null
+    private var nivel = 0
     private var x0 = 0f
     private var y0 = 0f
+    private lateinit var raiz: FrameLayout
 
-    private val receptor = object : BroadcastReceiver() {
+    private val hora = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             if (i.action == Intent.ACTION_BATTERY_CHANGED) {
-                val nivel = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0)
-                val max = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
-                val nuevo = nivel * 100 / max
-                if (nuevo == bateria) return
-                bateria = nuevo
+                nivel = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / i.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
             }
-            if (!cajon) pintar()
+            actualizar()
         }
     }
-
-    private fun momento(): Momento = when (LocalTime.now().hour) {
-        in 5..11 -> manana
-        in 12..18 -> tarde
-        else -> noche
+    private val paquetes = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) { lista = null; pintar() }
     }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        raiz = FrameLayout(this)
+        setContentView(raiz)
+        registerReceiver(paquetes, IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_CHANGED)
+            addDataScheme("package")
+        })
+        pintar()
+    }
+
+    override fun onDestroy() { unregisterReceiver(paquetes); super.onDestroy() }
 
     override fun onStart() {
         super.onStart()
-        registerReceiver(receptor, IntentFilter().apply {
+        registerReceiver(hora, IntentFilter().apply {
             addAction(Intent.ACTION_TIME_TICK)
             addAction(Intent.ACTION_TIME_CHANGED)
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
             addAction(Intent.ACTION_BATTERY_CHANGED)
         })
-        pintar()
+        actualizar()
     }
 
-    override fun onStop() {
-        unregisterReceiver(receptor)
-        super.onStop()
-    }
+    override fun onStop() { unregisterReceiver(hora); super.onStop() }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        cajon = false
-        pagina = 0
-        pintar()
-    }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); cerrarCajon() }
 
     @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        cajon = false
-        pagina = 0
-        pintar()
+    override fun onBackPressed() = cerrarCajon()
+
+    private fun momento() = when (LocalTime.now().hour) {
+        in 5..11 -> manana
+        in 12..18 -> tarde
+        else -> noche
+    }
+
+    private fun actualizar() {
+        if (momento() !== momentoActual) { pintar(); return }
+        val es = Locale("es")
+        reloj?.text = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))
+        fecha?.text = LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM", es)).uppercase(es)
+        bateria?.text = "⚡ $nivel %"
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun alfa(color: Int, a: Int) = (color and 0x00FFFFFF) or (a shl 24)
 
     private fun texto(t: String, tam: Float, color: Int = Color.WHITE) = TextView(this).apply {
         text = t
         textSize = tam
         setTextColor(color)
         gravity = Gravity.CENTER
+        includeFontPadding = false
     }
 
-    private fun boton(t: String, m: Momento, accion: () -> Unit) = texto(t, 15f).apply {
-        background = GradientDrawable().apply {
-            setColor(0xFF101018.toInt())
-            cornerRadius = dp(18).toFloat()
-            setStroke(dp(2), m.c2)
+    private fun cristal(borde: Int, radio: Int) = GradientDrawable().apply {
+        setColor(0xA60D0A1F.toInt())
+        cornerRadius = dp(radio).toFloat()
+        setStroke(dp(1), alfa(borde, 150))
+    }
+
+    private fun apps(): List<App> = lista ?: packageManager
+        .queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+        .filter { it.activityInfo.packageName != packageName }
+        .map {
+            App(it.loadLabel(packageManager).toString(),
+                ComponentName(it.activityInfo.packageName, it.activityInfo.name),
+                it.loadIcon(packageManager))
         }
-        setPadding(dp(8), dp(22), dp(8), dp(22))
-        setOnClickListener { accion() }
-    }
+        .sortedBy { it.nombre.lowercase() }
+        .also { lista = it }
 
-    private fun celda() = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(6), dp(6), dp(6), dp(6)) }
+    private fun guardadas() = getSharedPreferences("apps", MODE_PRIVATE)
+    private fun buscar(comp: String?) = comp?.let { c -> apps().firstOrNull { it.comp.flattenToString() == c } }
+    private fun porPaquete(p: String) = apps().firstOrNull { it.comp.packageName == p }
 
     private fun pintar() {
         val m = momento()
-        val raiz = FrameLayout(this)
-        raiz.addView(Rejilla(this, m.c1, m.c2), -1, -1)
+        momentoActual = m
+        cajon = null
+        raiz.removeAllViews()
+        raiz.addView(Fondo(this, m.c1, m.c2), -1, -1)
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(56), dp(20), dp(20))
+            setPadding(dp(16), dp(20), dp(16), dp(14))
         }
         raiz.addView(col, -1, -1)
-        when {
-            cajon -> pintarCajon(col, m)
-            pagina == 1 -> pintarSistema(col, m)
-            else -> pintarInicio(col, m)
+
+        // Cabecera
+        fecha = texto("", 12f, m.c1).apply { letterSpacing = 0.2f }
+        col.addView(fecha)
+        reloj = texto("", 88f).apply {
+            typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL)
+            setShadowLayer(dp(14).toFloat(), 0f, 0f, m.c1)
         }
-        setContentView(raiz)
-    }
+        col.addView(reloj, -1, -2)
+        val fila = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        fila.addView(texto(m.saludo, 16f))
+        bateria = texto("", 13f, m.c1).apply {
+            background = cristal(m.c1, 20)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+        }
+        fila.addView(bateria, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(12) })
+        col.addView(fila)
 
-    private fun pintarInicio(col: LinearLayout, m: Momento) {
-        col.addView(texto(LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm")), 72f, m.c1).apply {
-            setShadowLayer(30f, 0f, 0f, m.c1)
-        })
-        col.addView(texto(m.saludo, 18f))
-        col.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            progress = bateria
-            progressTintList = android.content.res.ColorStateList.valueOf(m.c1)
-        }, LinearLayout.LayoutParams(-1, dp(24)).apply { topMargin = dp(12) })
-        col.addView(texto("Batería $bateria %", 13f))
+        col.addView(Space(this), LinearLayout.LayoutParams(0, 0, 1f))
 
-        val prefs = getSharedPreferences("apps", MODE_PRIVATE)
-        for (fila in 0..1) {
+        // Panel con las apps del momento
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cristal(m.c2, 28)
+            setPadding(dp(6), dp(14), dp(6), dp(8))
+        }
+        panel.addView(texto(m.titulo, 11f, m.c1).apply { letterSpacing = 0.3f })
+
+        // Huecos sin elegir: se rellenan con las apps sugeridas que estén instaladas.
+        val elegidas = (0..7).map { buscar(guardadas().getString("${m.id}_$it", null)) }
+        val libres = ArrayDeque(m.sugeridas.mapNotNull { porPaquete(it) }.distinct().filter { it !in elegidas })
+        val huecos = elegidas.map { it ?: libres.removeFirstOrNull() }
+        for (f in 0..1) {
             val linea = LinearLayout(this)
-            for (c in 0..1) {
-                val clave = "${m.id}_${fila * 2 + c}"
-                val comp = prefs.getString(clave, null)?.let { ComponentName.unflattenFromString(it) }
-                val nombre = comp?.let {
-                    runCatching { packageManager.getActivityInfo(it, 0).loadLabel(packageManager).toString() }.getOrNull()
-                }
-                val b = boton(nombre ?: "+ Elegir", m) {
-                    if (comp == null || nombre == null) elegir(clave) else abrir(comp)
-                }
-                b.setOnLongClickListener { elegir(clave); true }
-                ObjectAnimator.ofFloat(b, View.ALPHA, 1f, 0.7f).apply {
-                    duration = 1300
-                    repeatMode = ValueAnimator.REVERSE
-                    repeatCount = ValueAnimator.INFINITE
-                    start()
-                }
-                linea.addView(b, celda())
+            for (c in 0..3) {
+                val n = f * 4 + c
+                val celda = celda(huecos[n], "${m.id}_$n", m, true)
+                celda.scaleX = 0f
+                celda.scaleY = 0f
+                celda.animate().scaleX(1f).scaleY(1f).setStartDelay(n * 35L).setDuration(350)
+                    .setInterpolator(OvershootInterpolator()).start()
+                linea.addView(celda, LinearLayout.LayoutParams(0, -2, 1f))
             }
-            col.addView(linea)
+            panel.addView(linea, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         }
+        col.addView(panel)
+
+        // Música
+        val musica = LinearLayout(this).apply {
+            background = cristal(m.c1, 22)
+            gravity = Gravity.CENTER
+        }
+        listOf("⏮︎" to KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+            "⏯︎" to KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+            "⏭︎" to KeyEvent.KEYCODE_MEDIA_NEXT).forEach { (s, k) ->
+            val b = texto(s, 22f, m.c1)
+            b.background = RippleDrawable(ColorStateList.valueOf(alfa(m.c1, 80)), null, android.graphics.drawable.ColorDrawable(Color.WHITE))
+            b.setOnClickListener { tecla(k) }
+            musica.addView(b, LinearLayout.LayoutParams(0, dp(48), 1f))
+        }
+        col.addView(musica, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+
+        // Dock
+        val dock = LinearLayout(this).apply {
+            background = cristal(m.c2, 30)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+        }
+        dockSugeridas.forEachIndexed { n, sug ->
+            val app = buscar(guardadas().getString("dock_$n", null)) ?: sug.firstNotNullOfOrNull { porPaquete(it) }
+            dock.addView(celda(app, "dock_$n", m, false), LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        val todas = texto("⠿", 30f, m.c1).apply {
+            background = cristal(m.c1, 18)
+            setOnClickListener { abrirCajon() }
+        }
+        val envoltorio = FrameLayout(this)
+        envoltorio.addView(todas, FrameLayout.LayoutParams(dp(52), dp(52), Gravity.CENTER))
+        dock.addView(envoltorio, LinearLayout.LayoutParams(0, -2, 1f))
+        col.addView(dock, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+
+        actualizar()
     }
 
-    private fun pintarSistema(col: LinearLayout, m: Momento) {
-        col.addView(texto("Música", 28f, m.c1))
-        val linea = LinearLayout(this)
-        linea.addView(boton("⏮", m) { tecla(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }, celda())
-        linea.addView(boton("⏯", m) { tecla(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) }, celda())
-        linea.addView(boton("⏭", m) { tecla(KeyEvent.KEYCODE_MEDIA_NEXT) }, celda())
-        col.addView(linea)
+
+    private fun icono(app: App, tam: Int) = ImageView(this).apply {
+        setImageDrawable(app.icono.constantState?.newDrawable()?.mutate() ?: app.icono)
+        layoutParams = LinearLayout.LayoutParams(dp(tam), dp(tam))
     }
 
-    private fun tecla(codigo: Int) {
-        val audio = getSystemService(AudioManager::class.java)
-        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, codigo))
-        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, codigo))
+    /** Icono de app con nombre. Mantener pulsado cambia la app del hueco. */
+    private fun celda(app: App?, clave: String?, m: Momento, conNombre: Boolean): LinearLayout {
+        val caja = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(2), dp(4), dp(2), dp(4))
+        }
+        if (app == null) {
+            caja.addView(texto("+", 26f, m.c1).apply { background = cristal(m.c1, 18) },
+                LinearLayout.LayoutParams(dp(54), dp(54)))
+        } else {
+            caja.addView(icono(app, 54))
+        }
+        if (conNombre) {
+            caja.addView(texto(app?.nombre ?: "Añadir", 11f).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        }
+        caja.setOnClickListener {
+            if (app != null) abrir(app.comp) else if (clave != null) elegir(clave)
+        }
+        if (clave != null) caja.setOnLongClickListener { elegir(clave); true }
+        return caja
     }
 
-    private fun apps(): List<App> {
-        val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        return packageManager.queryIntentActivities(i, 0)
-            .map {
-                App(it.loadLabel(packageManager).toString(),
-                    ComponentName(it.activityInfo.packageName, it.activityInfo.name),
-                    it.loadIcon(packageManager))
-            }
-            .sortedBy { it.nombre.lowercase() }
-    }
-
-    private fun pintarCajon(col: LinearLayout, m: Momento) {
-        col.addView(texto("Apps", 24f, m.c1))
-        val lista = apps()
-        val rejilla = GridView(this).apply { numColumns = 4; verticalSpacing = dp(18) }
-        rejilla.adapter = object : BaseAdapter() {
-            override fun getCount() = lista.size
-            override fun getItem(p: Int) = lista[p]
+    private fun abrirCajon() {
+        if (cajon != null) return
+        val m = momento()
+        val capa = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xF5060312.toInt())
+            setPadding(dp(14), dp(20), dp(14), 0)
+            isClickable = true
+        }
+        val buscador = EditText(this).apply {
+            hint = "Buscar apps…"
+            setHintTextColor(0x80FFFFFF.toInt())
+            setTextColor(Color.WHITE)
+            isSingleLine = true
+            background = cristal(m.c1, 24)
+            setPadding(dp(20), dp(14), dp(20), dp(14))
+        }
+        capa.addView(buscador, -1, -2)
+        var visibles = apps()
+        val rejilla = GridView(this).apply {
+            numColumns = 4
+            verticalSpacing = dp(14)
+            isVerticalScrollBarEnabled = false
+            setPadding(0, dp(18), 0, dp(18))
+            clipToPadding = false
+        }
+        val adaptador = object : BaseAdapter() {
+            override fun getCount() = visibles.size
+            override fun getItem(p: Int) = visibles[p]
             override fun getItemId(p: Int) = p.toLong()
-            override fun getView(p: Int, v: View?, parent: ViewGroup): View =
-                texto(lista[p].nombre, 12f).apply {
-                    maxLines = 1
-                    val icono = lista[p].icono.constantState?.newDrawable() ?: lista[p].icono
-                    icono.setBounds(0, 0, dp(48), dp(48))
-                    setCompoundDrawables(null, icono, null, null)
-                }
+            override fun getView(p: Int, v: View?, parent: ViewGroup): View {
+                // Sin listeners propios: el toque lo gestiona la rejilla.
+                val caja = celda(visibles[p], null, m, true)
+                caja.setOnClickListener(null)
+                caja.isClickable = false
+                return caja
+            }
         }
-        rejilla.setOnItemClickListener { _, _, p, _ -> abrir(lista[p].comp) }
-        col.addView(rejilla, LinearLayout.LayoutParams(-1, 0, 1f))
+        rejilla.adapter = adaptador
+        rejilla.setOnItemClickListener { _, _, p, _ -> abrir(visibles[p].comp) }
+        buscador.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
+                visibles = apps().filter { it.nombre.contains(s.toString().trim(), ignoreCase = true) }
+                adaptador.notifyDataSetChanged()
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        capa.addView(rejilla, LinearLayout.LayoutParams(-1, 0, 1f))
+        raiz.addView(capa, -1, -1)
+        capa.translationY = raiz.height.toFloat()
+        capa.animate().translationY(0f).setDuration(260).start()
+        cajon = capa
+    }
+
+    private fun cerrarCajon() {
+        val capa = cajon ?: return
+        cajon = null
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(capa.windowToken, 0)
+        capa.animate().translationY(raiz.height.toFloat()).setDuration(220)
+            .withEndAction { raiz.removeView(capa) }.start()
     }
 
     private fun elegir(clave: String) {
-        val lista = apps()
+        val todas = apps()
+        val adaptador = object : ArrayAdapter<App>(this, 0, todas) {
+            override fun getView(p: Int, v: View?, parent: ViewGroup): View = LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(20), dp(10), dp(20), dp(10))
+                addView(icono(todas[p], 40))
+                addView(texto(todas[p].nombre, 16f).apply { setPadding(dp(16), 0, 0, 0) })
+            }
+        }
         AlertDialog.Builder(this)
             .setTitle("Elige una app")
-            .setItems(lista.map { it.nombre }.toTypedArray()) { _, n ->
-                getSharedPreferences("apps", MODE_PRIVATE).edit()
-                    .putString(clave, lista[n].comp.flattenToString()).apply()
+            .setAdapter(adaptador) { _, n ->
+                guardadas().edit().putString(clave, todas[n].comp.flattenToString()).apply()
                 pintar()
             }
             .show()
@@ -218,46 +365,25 @@ class MainActivity : Activity() {
             .onFailure { Toast.makeText(this, "No se pudo abrir", Toast.LENGTH_SHORT).show() }
     }
 
-    // Deslizar: arriba abre el cajón, abajo lo cierra, a los lados cambia de página.
+    private fun tecla(codigo: Int) {
+        val audio = getSystemService(AudioManager::class.java)
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, codigo))
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, codigo))
+    }
+
+    // Deslizar hacia arriba abre el cajón.
     override fun dispatchTouchEvent(e: MotionEvent): Boolean {
         if (e.action == MotionEvent.ACTION_DOWN) { x0 = e.x; y0 = e.y }
-        if (e.action == MotionEvent.ACTION_UP && !cajon) {
-            val dx = e.x - x0
+        if (e.action == MotionEvent.ACTION_UP && cajon == null) {
             val dy = e.y - y0
-            val min = dp(70)
-            var cambio = true
-            when {
-                abs(dx) > min && abs(dx) > abs(dy) -> pagina = if (dx < 0) 1 else 0
-                dy < -min -> cajon = true
-                else -> cambio = false
-            }
-            if (cambio) {
+            if (dy < -dp(70) && abs(dy) > abs(e.x - x0)) {
                 val cancelar = MotionEvent.obtain(e).apply { action = MotionEvent.ACTION_CANCEL }
                 super.dispatchTouchEvent(cancelar)
                 cancelar.recycle()
-                pintar()
+                abrirCajon()
                 return true
             }
         }
         return super.dispatchTouchEvent(e)
-    }
-}
-
-private class Rejilla(c: Context, private val c1: Int, private val c2: Int) : View(c) {
-    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    override fun onDraw(g: Canvas) {
-        val w = width.toFloat()
-        val h = height.toFloat()
-        val horizonte = h * 0.72f
-        p.strokeWidth = 3f
-        p.color = c2
-        p.alpha = 110
-        var y = horizonte
-        var paso = 18f
-        while (y < h) { g.drawLine(0f, y, w, y, p); y += paso; paso *= 1.28f }
-        for (i in -9..9) g.drawLine(w / 2 + i * 40, horizonte, w / 2 + i * 260, h, p)
-        p.color = c1
-        p.strokeWidth = 6f
-        g.drawLine(0f, horizonte, w, horizonte, p)
     }
 }
