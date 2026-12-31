@@ -110,6 +110,7 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        Escucha.lanzadorVisible = true
         AnoNuevo.programar(this)
         getSystemService(CameraManager::class.java).registerTorchCallback(estadoLinterna, null)
         registerReceiver(hora, IntentFilter().apply {
@@ -135,6 +136,7 @@ class MainActivity : Activity() {
         raiz.removeCallbacks(avance)
         raiz.removeCallbacks(versos)
         getSystemService(CameraManager::class.java).unregisterTorchCallback(estadoLinterna)
+        Escucha.lanzadorVisible = false
         super.onStop()
     }
 
@@ -463,6 +465,7 @@ class MainActivity : Activity() {
         }
         rejilla.adapter = adaptador
         rejilla.setOnItemClickListener { _, _, p, _ -> abrir(visibles[p].comp) }
+        rejilla.setOnItemLongClickListener { _, _, p, _ -> opciones(visibles[p]); true }
         buscador.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
@@ -482,7 +485,8 @@ class MainActivity : Activity() {
         val capa = cajon ?: return
         cajon = null
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(capa.windowToken, 0)
-        capa.animate().translationY(raiz.height.toFloat()).setDuration(220)
+        val destino = if (capa is ScrollView) -raiz.height.toFloat() else raiz.height.toFloat()
+        capa.animate().translationY(destino).setDuration(220)
             .withEndAction { raiz.removeView(capa) }.start()
     }
 
@@ -710,16 +714,144 @@ class MainActivity : Activity() {
         audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, codigo))
     }
 
-    // Deslizar hacia arriba abre el cajón.
+    private fun opciones(app: App) {
+        val paquete = android.net.Uri.parse("package:${app.comp.packageName}")
+        AlertDialog.Builder(this)
+            .setTitle(app.nombre)
+            .setItems(arrayOf("Desinstalar", "Información de la app")) { _, n ->
+                val accion = if (n == 0) Intent.ACTION_DELETE else Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+                runCatching { startActivity(Intent(accion, paquete)) }
+                    .onFailure { Toast.makeText(this, "Android no lo permite", Toast.LENGTH_SHORT).show() }
+            }
+            .show()
+    }
+
+    private fun ajustes(accion: String, conPaquete: Boolean = false) {
+        val i = Intent(accion)
+        if (conPaquete) i.data = android.net.Uri.parse("package:$packageName")
+        runCatching { startActivity(i) }
+            .onFailure { Toast.makeText(this, "No disponible en este teléfono", Toast.LENGTH_SHORT).show() }
+    }
+
+    /** Panel neón propio: accesos, volumen y notificaciones. */
+    private fun abrirPanel() {
+        if (cajon != null) return
+        val m = momento()
+        val cuerpo = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(20), dp(16), dp(30))
+        }
+        val cabecera = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        cabecera.addView(texto("Panel", 24f, m.c1).apply { gravity = Gravity.START },
+            LinearLayout.LayoutParams(0, -2, 1f))
+        cabecera.addView(texto("✕", 24f).apply { setPadding(dp(14), dp(8), dp(8), dp(8)); setOnClickListener { cerrarCajon() } })
+        cuerpo.addView(cabecera)
+
+        val accesos = listOf<Pair<String, () -> Unit>>(
+            "🔦\nLinterna" to { alternarLinterna() },
+            "📶\nWi-Fi" to { ajustes(Settings.Panel.ACTION_WIFI) },
+            "🌐\nInternet" to { ajustes(Settings.Panel.ACTION_INTERNET_CONNECTIVITY) },
+            "🎧\nBluetooth" to { ajustes(Settings.ACTION_BLUETOOTH_SETTINGS) },
+            "☀️\nBrillo" to { ajustes(Settings.ACTION_DISPLAY_SETTINGS) },
+            "⚙️\nAjustes" to { ajustes(Settings.ACTION_SETTINGS) },
+            "🏝️\nIsla" to {
+                if (Settings.canDrawOverlays(this)) Toast.makeText(this, "La isla ya tiene permiso", Toast.LENGTH_SHORT).show()
+                else ajustes(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, true)
+            },
+            "🔔\nAcceso" to { pedirAcceso() })
+        accesos.chunked(4).forEach { grupo ->
+            val linea = LinearLayout(this)
+            grupo.forEach { (nombre, accion) ->
+                linea.addView(texto(nombre, 12f).apply {
+                    background = cristal(m.c1, 20)
+                    setPadding(0, dp(14), 0, dp(14))
+                    setLineSpacing(dp(6).toFloat(), 1f)
+                    setOnClickListener { accion() }
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
+            }
+            cuerpo.addView(linea, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        }
+
+        val audio = getSystemService(AudioManager::class.java)
+        cuerpo.addView(texto("Volumen", 12f, m.c1), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
+        cuerpo.addView(SeekBar(this).apply {
+            max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            progress = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+            progressTintList = ColorStateList.valueOf(m.c1)
+            thumbTintList = ColorStateList.valueOf(m.c1)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(b: SeekBar?, v: Int, delUsuario: Boolean) {
+                    if (delUsuario) runCatching { audio.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0) }
+                }
+                override fun onStartTrackingTouch(b: SeekBar?) {}
+                override fun onStopTrackingTouch(b: SeekBar?) {}
+            })
+        }, -1, dp(36))
+
+        val avisos = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun llenar() {
+            avisos.removeAllViews()
+            val servicio = Escucha.instancia
+            val lista = runCatching { servicio?.activeNotifications?.filter { Escucha.visible(it) } }.getOrNull()
+                ?.sortedByDescending { it.postTime }
+            if (lista.isNullOrEmpty()) {
+                avisos.addView(texto(if (servicio == null) "Toca 🔔 Acceso para ver tus notificaciones"
+                    else "Sin notificaciones", 13f).apply { alpha = 0.6f; setPadding(0, dp(20), 0, 0) })
+                return
+            }
+            lista.forEach { n ->
+                val x = n.notification.extras
+                val tarjeta = LinearLayout(this).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = cristal(m.c2, 18)
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    setOnClickListener {
+                        runCatching { n.notification.contentIntent?.send() }
+                        cerrarCajon()
+                    }
+                }
+                tarjeta.addView(ImageView(this).apply {
+                    setImageDrawable(porPaquete(n.packageName)?.icono?.constantState?.newDrawable())
+                }, dp(34), dp(34))
+                val columna = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                columna.addView(texto(x.getCharSequence("android.title").toString(), 14f).apply {
+                    gravity = Gravity.START; maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+                })
+                columna.addView(texto(x.getCharSequence("android.text")?.toString() ?: "", 12f).apply {
+                    gravity = Gravity.START; maxLines = 2; ellipsize = TextUtils.TruncateAt.END; alpha = 0.7f
+                })
+                tarjeta.addView(columna, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12) })
+                avisos.addView(tarjeta, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            }
+            avisos.addView(texto("Limpiar todo", 14f, m.c1).apply {
+                setPadding(0, dp(16), 0, dp(8))
+                setOnClickListener { servicio?.cancelAllNotifications(); postDelayed({ llenar() }, 400) }
+            })
+        }
+        llenar()
+        cuerpo.addView(avisos, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+
+        val capa = ScrollView(this).apply {
+            setBackgroundColor(0xF5060312.toInt())
+            isClickable = true
+            addView(cuerpo)
+        }
+        raiz.addView(capa, -1, -1)
+        capa.translationY = -raiz.height.toFloat()
+        capa.animate().translationY(0f).setDuration(260).start()
+        cajon = capa
+    }
+
+    // Deslizar arriba abre el cajón; abajo, el panel.
     override fun dispatchTouchEvent(e: MotionEvent): Boolean {
         if (e.action == MotionEvent.ACTION_DOWN) { x0 = e.x; y0 = e.y }
         if (e.action == MotionEvent.ACTION_UP && cajon == null) {
             val dy = e.y - y0
-            if (dy < -dp(70) && abs(dy) > abs(e.x - x0)) {
+            if (abs(dy) > dp(70) && abs(dy) > abs(e.x - x0)) {
                 val cancelar = MotionEvent.obtain(e).apply { action = MotionEvent.ACTION_CANCEL }
                 super.dispatchTouchEvent(cancelar)
                 cancelar.recycle()
-                abrirCajon()
+                if (dy < 0) abrirCajon() else abrirPanel()
                 return true
             }
         }
