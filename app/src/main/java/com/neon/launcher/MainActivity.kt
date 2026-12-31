@@ -3,7 +3,6 @@ package com.neon.launcher
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.NotificationManager
-import android.app.SearchManager
 import android.content.*
 import android.content.res.ColorStateList
 import android.graphics.*
@@ -12,13 +11,14 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.media.AudioManager
 import android.media.MediaMetadata
+import android.media.browse.MediaBrowser
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.BatteryManager
 import android.os.Bundle
-import android.provider.MediaStore
 import android.provider.Settings
+import android.service.media.MediaBrowserService
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
@@ -95,7 +95,7 @@ class MainActivity : Activity() {
         pintar()
     }
 
-    override fun onDestroy() { unregisterReceiver(paquetes); super.onDestroy() }
+    override fun onDestroy() { navegador?.disconnect(); unregisterReceiver(paquetes); super.onDestroy() }
 
     override fun onStart() {
         super.onStart()
@@ -441,41 +441,56 @@ class MainActivity : Activity() {
         "com.google.android.apps.youtube.music", "com.spotify.music", "com.miui.player"
     ).firstNotNullOfOrNull { porPaquete(it) }
 
-    private var pausadoAqui = false
+    private var navegador: MediaBrowser? = null
 
     private fun reproducir() {
-        sesion?.let {
-            val sonando = it.playbackState?.state == PlaybackState.STATE_PLAYING
-            if (sonando) it.transportControls.pause() else it.transportControls.play()
-            return
-        }
         val audio = getSystemService(AudioManager::class.java)
-        if (audio.isMusicActive) {
-            tecla(KeyEvent.KEYCODE_MEDIA_PAUSE)
-            pausadoAqui = true
+        val app = reproductor()
+        val actual = sesion
+        if (actual != null && actual.playbackState?.state == PlaybackState.STATE_PLAYING) {
+            actual.transportControls.pause()
             return
         }
-        if (pausadoAqui) {
-            pausadoAqui = false
-            tecla(KeyEvent.KEYCODE_MEDIA_PLAY)
-            // Si la app ya se cerró, la tecla no hace nada: se arranca de nuevo.
-            raiz.postDelayed({ if (!audio.isMusicActive) arrancarMusica() }, 1200)
-        } else {
-            arrancarMusica()
-        }
+        if (actual != null) actual.transportControls.play()
+        else if (audio.isMusicActive) { tecla(KeyEvent.KEYCODE_MEDIA_PAUSE); return }
+        else if (app == null) { elegir("musica"); return }
+        else despertar(app)
+
+        // Si nada arrancó, se prueba la otra vía; nunca se abre la app.
+        raiz.postDelayed({ if (!audio.isMusicActive && app != null) botonMultimedia(app) }, 2500)
+        raiz.postDelayed({
+            if (!audio.isMusicActive) Toast.makeText(this,
+                "La app no arrancó en segundo plano. Toca su icono para abrirla.", Toast.LENGTH_LONG).show()
+        }, 6000)
     }
 
-    /** Pide a la app que empiece a sonar; si no admite la orden, la abre y le manda play. */
-    private fun arrancarMusica() {
-        val app = reproductor() ?: return elegir("musica")
-        val pedir = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
-            .setPackage(app.comp.packageName)
-            .putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
-            .putExtra(SearchManager.QUERY, "")
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (runCatching { startActivity(pedir) }.isFailure) abrir(app.comp)
-        val audio = getSystemService(AudioManager::class.java)
-        raiz.postDelayed({ if (!audio.isMusicActive) tecla(KeyEvent.KEYCODE_MEDIA_PLAY) }, 4000)
+    /** Conecta con el servicio de música de la app (sin mostrarla) y le pide play. */
+    private fun despertar(app: App) {
+        val servicio = packageManager.queryIntentServices(
+            Intent(MediaBrowserService.SERVICE_INTERFACE).setPackage(app.comp.packageName), 0)
+            .firstOrNull()?.serviceInfo ?: return botonMultimedia(app)
+        navegador?.disconnect()
+        navegador = MediaBrowser(this, ComponentName(servicio.packageName, servicio.name),
+            object : MediaBrowser.ConnectionCallback() {
+                override fun onConnected() {
+                    val token = navegador?.sessionToken ?: return
+                    MediaController(this@MainActivity, token).transportControls.play()
+                }
+                override fun onConnectionFailed() = botonMultimedia(app)
+            }, null).also { it.connect() }
+    }
+
+    /** Envía "play" directamente al receptor de botones multimedia de la app. */
+    private fun botonMultimedia(app: App) {
+        val receptor = packageManager.queryBroadcastReceivers(
+            Intent(Intent.ACTION_MEDIA_BUTTON).setPackage(app.comp.packageName), 0)
+            .firstOrNull()?.activityInfo ?: return
+        for (accion in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+            sendBroadcast(Intent(Intent.ACTION_MEDIA_BUTTON)
+                .setComponent(ComponentName(receptor.packageName, receptor.name))
+                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND or Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+                .putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(accion, KeyEvent.KEYCODE_MEDIA_PLAY)))
+        }
     }
 
     private fun escucha() = ComponentName(this, Escucha::class.java)
