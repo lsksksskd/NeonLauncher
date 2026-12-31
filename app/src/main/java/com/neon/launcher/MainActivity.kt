@@ -2,6 +2,7 @@ package com.neon.launcher
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.NotificationManager
 import android.app.SearchManager
 import android.content.*
 import android.content.res.ColorStateList
@@ -10,9 +11,14 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.media.AudioManager
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
 import android.os.BatteryManager
 import android.os.Bundle
 import android.provider.MediaStore
+import android.provider.Settings
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
@@ -56,6 +62,10 @@ class MainActivity : Activity() {
     private var fecha: TextView? = null
     private var bateria: TextView? = null
     private var nivel = 0
+    private var sesion: MediaController? = null
+    private var titulo: TextView? = null
+    private var artista: TextView? = null
+    private var caratula: ImageView? = null
     private var x0 = 0f
     private var y0 = 0f
     private lateinit var raiz: FrameLayout
@@ -96,9 +106,21 @@ class MainActivity : Activity() {
             addAction(Intent.ACTION_BATTERY_CHANGED)
         })
         actualizar()
+        if (tieneAcceso()) {
+            val gestor = getSystemService(MediaSessionManager::class.java)
+            gestor.addOnActiveSessionsChangedListener(cambioSesiones, escucha())
+            elegirSesion(gestor.getActiveSessions(escucha()))
+        } else {
+            mostrarCancion()
+        }
     }
 
-    override fun onStop() { unregisterReceiver(hora); super.onStop() }
+    override fun onStop() {
+        unregisterReceiver(hora)
+        getSystemService(MediaSessionManager::class.java).removeOnActiveSessionsChangedListener(cambioSesiones)
+        seguir(null)
+        super.onStop()
+    }
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); cerrarCajon() }
 
@@ -224,16 +246,50 @@ class MainActivity : Activity() {
         }
         musica.addView(logo, LinearLayout.LayoutParams(0, dp(52), 1f))
         listOf<Pair<String, () -> Unit>>(
-            "⏮︎" to { tecla(KeyEvent.KEYCODE_MEDIA_PREVIOUS) },
+            "⏮︎" to { sesion?.transportControls?.skipToPrevious() ?: tecla(KeyEvent.KEYCODE_MEDIA_PREVIOUS) },
             "⏯︎" to { reproducir() },
-            "⏭︎" to { tecla(KeyEvent.KEYCODE_MEDIA_NEXT) }).forEach { (s, accion) ->
+            "⏭︎" to { sesion?.transportControls?.skipToNext() ?: tecla(KeyEvent.KEYCODE_MEDIA_NEXT) }).forEach { (s, accion) ->
             val b = texto(s, 22f, m.c1)
             b.background = RippleDrawable(ColorStateList.valueOf(alfa(m.c1, 80)), null,
                 android.graphics.drawable.ColorDrawable(Color.WHITE))
             b.setOnClickListener { accion() }
             musica.addView(b, LinearLayout.LayoutParams(0, dp(52), 1f))
         }
-        col.addView(musica, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        // Canción que suena: carátula, título y artista
+        val ficha = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(4))
+            setOnClickListener {
+                if (!tieneAcceso()) pedirAcceso() else reproductor()?.let { abrir(it.comp) }
+            }
+        }
+        caratula = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; clipToOutline = true
+            background = cristal(m.c1, 10) }
+        ficha.addView(caratula, LinearLayout.LayoutParams(dp(44), dp(44)))
+        val letras = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titulo = texto("", 15f).apply {
+            gravity = Gravity.START
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.MARQUEE
+            marqueeRepeatLimit = -1
+            isSelected = true
+        }
+        artista = texto("", 12f, m.c1).apply {
+            gravity = Gravity.START
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        letras.addView(titulo, -1, -2)
+        letras.addView(artista, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        ficha.addView(letras, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12) })
+        val tarjeta = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cristal(m.c1, 22)
+        }
+        musica.background = null
+        tarjeta.addView(ficha, -1, -2)
+        tarjeta.addView(musica, -1, -2)
+        col.addView(tarjeta, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
 
         // Dock
         val dock = LinearLayout(this).apply {
@@ -254,6 +310,7 @@ class MainActivity : Activity() {
         dock.addView(envoltorio, LinearLayout.LayoutParams(0, -2, 1f))
         col.addView(dock, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
 
+        mostrarCancion()
         actualizar()
     }
 
@@ -387,6 +444,11 @@ class MainActivity : Activity() {
     private var pausadoAqui = false
 
     private fun reproducir() {
+        sesion?.let {
+            val sonando = it.playbackState?.state == PlaybackState.STATE_PLAYING
+            if (sonando) it.transportControls.pause() else it.transportControls.play()
+            return
+        }
         val audio = getSystemService(AudioManager::class.java)
         if (audio.isMusicActive) {
             tecla(KeyEvent.KEYCODE_MEDIA_PAUSE)
@@ -414,6 +476,51 @@ class MainActivity : Activity() {
         if (runCatching { startActivity(pedir) }.isFailure) abrir(app.comp)
         val audio = getSystemService(AudioManager::class.java)
         raiz.postDelayed({ if (!audio.isMusicActive) tecla(KeyEvent.KEYCODE_MEDIA_PLAY) }, 4000)
+    }
+
+    private fun escucha() = ComponentName(this, Escucha::class.java)
+    private fun tieneAcceso() =
+        getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(escucha())
+
+    private fun pedirAcceso() {
+        runCatching { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+    }
+
+    private val cambioCancion = object : MediaController.Callback() {
+        override fun onMetadataChanged(metadata: MediaMetadata?) = mostrarCancion()
+        override fun onPlaybackStateChanged(state: PlaybackState?) = mostrarCancion()
+        override fun onSessionDestroyed() { seguir(null) }
+    }
+    private val cambioSesiones = MediaSessionManager.OnActiveSessionsChangedListener { elegirSesion(it) }
+
+    /** Prefiere la app de música elegida; si no tiene sesión, la que esté sonando. */
+    private fun elegirSesion(sesiones: List<MediaController>?) {
+        val preferida = reproductor()?.comp?.packageName
+        seguir(sesiones?.firstOrNull { it.packageName == preferida }
+            ?: sesiones?.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING })
+    }
+
+    private fun seguir(nueva: MediaController?) {
+        sesion?.unregisterCallback(cambioCancion)
+        sesion = nueva
+        nueva?.registerCallback(cambioCancion)
+        mostrarCancion()
+    }
+
+    private fun mostrarCancion() {
+        val datos = sesion?.metadata
+        val nombre = datos?.getString(MediaMetadata.METADATA_KEY_TITLE)
+        val arte = datos?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: datos?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+        titulo?.text = when {
+            !tieneAcceso() -> "Toca para ver la canción"
+            nombre != null -> nombre
+            else -> "Nada sonando"
+        }
+        titulo?.isSelected = true
+        artista?.text = if (!tieneAcceso()) "Activa el acceso a Neon Launcher"
+            else datos?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: reproductor()?.nombre ?: ""
+        caratula?.setImageBitmap(arte)
     }
 
     private fun tecla(codigo: Int) {
