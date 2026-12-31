@@ -15,6 +15,7 @@ Launcher neón que cambia según la hora: mañana (05–12), tarde (12–19) y n
 - Letra sincronizada en grande, estilo karaoke (lrclib.net; necesita internet).
 - Linterna junto a la batería.
 - Los huecos libres se llenan con las apps que más abres en cada horario.
+- El 31 a las 23:55 suena "Faltan cinco pa las 12" (mantén pulsada la cuenta regresiva para probar).
 - Año Nuevo: cuenta regresiva el 31, fuegos artificiales el 1 (o al tocar el reloj).
 
 ## Ojo

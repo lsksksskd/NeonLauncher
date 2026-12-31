@@ -110,6 +110,7 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        AnoNuevo.programar(this)
         getSystemService(CameraManager::class.java).registerTorchCallback(estadoLinterna, null)
         registerReceiver(hora, IntentFilter().apply {
             addAction(Intent.ACTION_TIME_TICK)
@@ -206,6 +207,12 @@ class MainActivity : Activity() {
 
         // Cabecera
         fecha = texto("", 12f, m.c1).apply { letterSpacing = 0.2f }
+        // Mantener pulsada la cuenta regresiva prueba la canción de Año Nuevo.
+        fecha?.setOnLongClickListener {
+            Toast.makeText(this, "Probando la canción de Año Nuevo…", Toast.LENGTH_SHORT).show()
+            AnoNuevo.tocar(applicationContext)
+            true
+        }
         col.addView(fecha)
         reloj = texto("", 88f).apply {
             typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL)
