@@ -8,6 +8,8 @@ import android.service.notification.StatusBarNotification
 class Escucha : NotificationListenerService() {
     companion object {
         var instancia: Escucha? = null
+        /** Últimos mensajes, solo en memoria: se borran al reiniciar. */
+        val historial = ArrayList<StatusBarNotification>()
         fun visible(n: StatusBarNotification): Boolean {
             val x = n.notification.extras
             val ocultas = Notification.FLAG_GROUP_SUMMARY or Notification.FLAG_FOREGROUND_SERVICE or Notification.FLAG_NO_CLEAR
@@ -25,8 +27,25 @@ class Escucha : NotificationListenerService() {
     override fun onListenerDisconnected() { instancia = null }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        // Las actualizaciones silenciosas de una misma notificación no vuelven a saltar.
-        if (sbn.packageName != packageName && visible(sbn) &&
-            sbn.notification.flags and Notification.FLAG_ONLY_ALERT_ONCE == 0) Barra.instancia?.avisar(sbn)
+        if (sbn.packageName == packageName) return
+        if (visible(sbn)) {
+            // Cada mensaje distinto queda en el historial; las repeticiones no vuelven a saltar.
+            val texto = sbn.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+            val repetido = historial.any {
+                it.key == sbn.key && it.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() == texto
+            }
+            if (!repetido) {
+                historial.add(0, sbn)
+                while (historial.size > 20) historial.removeAt(historial.size - 1)
+                Barra.instancia?.avisar(sbn)
+            }
+        } else if (enCurso(sbn)) Barra.instancia?.refrescarIsla()
     }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        if (enCurso(sbn)) Barra.instancia?.refrescarIsla()
+    }
+
+    private fun enCurso(n: StatusBarNotification) = n.notification.category == Notification.CATEGORY_CALL ||
+        n.notification.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER)
 }

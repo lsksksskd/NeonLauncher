@@ -3,6 +3,7 @@ package com.neon.launcher
 import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
 import android.app.Notification
+import android.bluetooth.BluetoothDevice
 import android.content.*
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -13,8 +14,10 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.media.MediaMetadata
+import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.BatteryManager
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.*
@@ -43,6 +46,27 @@ class Barra : AccessibilityService() {
         override fun onTorchModeChanged(cameraId: String, enabled: Boolean) { linterna = enabled }
     }
 
+    private val sistema = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (isInitialStickyBroadcast || !permitido() || panel != null) return
+            when (i.action) {
+                Intent.ACTION_POWER_CONNECTED -> {
+                    val nivel = getSystemService(BatteryManager::class.java)
+                        .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                    isla?.mostrar("⚡", "$nivel %")
+                }
+                AudioManager.RINGER_MODE_CHANGED_ACTION ->
+                    when (getSystemService(AudioManager::class.java).ringerMode) {
+                        AudioManager.RINGER_MODE_SILENT -> isla?.mostrar("🔕", "Silencio")
+                        AudioManager.RINGER_MODE_VIBRATE -> isla?.mostrar("📳", "Vibrar")
+                        else -> isla?.mostrar("🔔", "Sonido")
+                    }
+                Intent.ACTION_HEADSET_PLUG -> if (i.getIntExtra("state", 0) == 1) isla?.mostrar("🎧", "Conectados")
+                BluetoothDevice.ACTION_ACL_CONNECTED -> isla?.mostrar("🎧", "Bluetooth")
+            }
+        }
+    }
+
     override fun onServiceConnected() {
         instancia = this
         ventanas = getSystemService(WindowManager::class.java)
@@ -53,6 +77,12 @@ class Barra : AccessibilityService() {
             addAction(Intent.ACTION_USER_PRESENT)
         })
         getSystemService(CameraManager::class.java).registerTorchCallback(estadoLinterna, null)
+        registerReceiver(sistema, IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(Intent.ACTION_HEADSET_PLUG)
+        })
         montar()
     }
 
@@ -60,6 +90,7 @@ class Barra : AccessibilityService() {
         if (instancia === this) {
             instancia = null
             unregisterReceiver(pantalla)
+            unregisterReceiver(sistema)
             getSystemService(CameraManager::class.java).unregisterTorchCallback(estadoLinterna)
             desmontar()
         }
@@ -75,6 +106,15 @@ class Barra : AccessibilityService() {
     }
 
     fun avisar(n: android.service.notification.StatusBarNotification) { if (permitido()) isla?.avisar(n) }
+    /** Abre justo la conversación que generó el aviso. */
+    fun abrirNotificacion(n: android.service.notification.StatusBarNotification) {
+        val intento = n.notification.contentIntent
+        val ok = intento != null && runCatching { intento.send() }.isSuccess
+        if (!ok) packageManager.getLaunchIntentForPackage(n.packageName)?.let {
+            runCatching { startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        }
+    }
+
     fun refrescarIsla() { if (permitido() && panel == null) isla?.refrescar() }
 
     /** Nada en la pantalla de bloqueo ni en horizontal (juegos y videos). */
@@ -135,6 +175,7 @@ class Barra : AccessibilityService() {
     private fun cerrarPanel(volver: Boolean = true) {
         val v = panel ?: return
         panel = null
+        soltarMusica()
         runCatching { ventanas.removeView(v) }
         if (volver) isla?.refrescar()
     }
@@ -180,7 +221,7 @@ class Barra : AccessibilityService() {
             listOf<Pair<String, () -> Unit>>(
                 "🔦\nLinterna" to { alternarLinterna() },
                 "📶\nWi-Fi" to { lanzar(Settings.Panel.ACTION_WIFI) },
-                "🌐\nInternet" to { lanzar(Settings.Panel.ACTION_INTERNET_CONNECTIVITY) },
+                "📡\nDatos" to { lanzar(Settings.ACTION_DATA_ROAMING_SETTINGS) },
                 "🎧\nBluetooth" to { lanzar(Settings.ACTION_BLUETOOTH_SETTINGS) }),
             listOf<Pair<String, () -> Unit>>(
                 "☀️\nBrillo" to { lanzar(Settings.ACTION_DISPLAY_SETTINGS) },
@@ -238,37 +279,57 @@ class Barra : AccessibilityService() {
         capa.animate().translationY(0f).alpha(1f).setDuration(220).start()
     }
 
+    private var seguida: MediaController? = null
+    private var alCambiar: MediaController.Callback? = null
+
+    private fun soltarMusica() {
+        alCambiar?.let { seguida?.unregisterCallback(it) }
+        alCambiar = null
+        seguida = null
+    }
+
     private fun musica(cuerpo: LinearLayout, c: Int) {
         val sesion = runCatching {
             getSystemService(MediaSessionManager::class.java)
                 .getActiveSessions(ComponentName(this, Escucha::class.java)).firstOrNull()
         }.getOrNull() ?: return
-        val datos = sesion.metadata ?: return
         val tarjeta = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cristal(c)
             setPadding(dp(14), dp(12), dp(14), dp(6))
         }
-        tarjeta.addView(texto(datos.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "", 16f))
-        tarjeta.addView(texto(datos.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: "", 13f, c))
-        val botones = LinearLayout(this)
-        var sonando = sesion.playbackState?.state == PlaybackState.STATE_PLAYING
-        listOf("⏮︎", "⏯︎", "⏭︎").forEachIndexed { n, simbolo ->
-            botones.addView(texto(simbolo, 26f, c).apply {
-                setOnClickListener {
-                    when (n) {
-                        0 -> sesion.transportControls.skipToPrevious()
-                        2 -> sesion.transportControls.skipToNext()
-                        else -> {
-                            if (sonando) sesion.transportControls.pause() else sesion.transportControls.play()
-                            sonando = !sonando
-                        }
-                    }
-                }
-            }, LinearLayout.LayoutParams(0, dp(50), 1f))
+        val arte = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        val titulo = texto("", 16f)
+        val artista = texto("", 13f, c)
+        tarjeta.addView(arte, LinearLayout.LayoutParams(dp(110), dp(110)).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        tarjeta.addView(titulo)
+        tarjeta.addView(artista)
+        val play = texto("", 26f, c)
+        fun pintar() {
+            val d = sesion.metadata
+            arte.setImageBitmap(d?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                ?: d?.getBitmap(MediaMetadata.METADATA_KEY_ART))
+            titulo.text = d?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: ""
+            artista.text = d?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: ""
+            play.text = if (sesion.playbackState?.state == PlaybackState.STATE_PLAYING) "⏸︎" else "▶︎"
         }
+        val botones = LinearLayout(this)
+        val anterior = texto("⏮︎", 26f, c).apply { setOnClickListener { sesion.transportControls.skipToPrevious() } }
+        val siguiente = texto("⏭︎", 26f, c).apply { setOnClickListener { sesion.transportControls.skipToNext() } }
+        play.setOnClickListener {
+            if (sesion.playbackState?.state == PlaybackState.STATE_PLAYING) sesion.transportControls.pause()
+            else sesion.transportControls.play()
+        }
+        listOf(anterior, play, siguiente).forEach { botones.addView(it, LinearLayout.LayoutParams(0, dp(50), 1f)) }
         tarjeta.addView(botones)
         cuerpo.addView(tarjeta, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        soltarMusica()
+        seguida = sesion
+        alCambiar = object : MediaController.Callback() {
+            override fun onMetadataChanged(metadata: MediaMetadata?) = pintar()
+            override fun onPlaybackStateChanged(state: PlaybackState?) = pintar()
+        }.also { sesion.registerCallback(it) }
+        pintar()
     }
 
     private fun notificaciones(cuerpo: LinearLayout, c: Int) {
@@ -288,7 +349,7 @@ class Barra : AccessibilityService() {
                 setPadding(dp(12), dp(10), dp(12), dp(10))
                 setOnClickListener {
                     cerrarPanel()
-                    runCatching { n.notification.contentIntent?.send() }
+                    abrirNotificacion(n)
                 }
             }
             tarjeta.addView(ImageView(this).apply {

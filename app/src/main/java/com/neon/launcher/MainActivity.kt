@@ -757,7 +757,7 @@ class MainActivity : Activity() {
         val accesos = listOf<Pair<String, () -> Unit>>(
             "🔦\nLinterna" to { alternarLinterna() },
             "📶\nWi-Fi" to { ajustes(Settings.Panel.ACTION_WIFI) },
-            "🌐\nInternet" to { ajustes(Settings.Panel.ACTION_INTERNET_CONNECTIVITY) },
+            "📡\nDatos" to { ajustes(Settings.ACTION_DATA_ROAMING_SETTINGS) },
             "🎧\nBluetooth" to { ajustes(Settings.ACTION_BLUETOOTH_SETTINGS) },
             "☀️\nBrillo" to { ajustes(Settings.ACTION_DISPLAY_SETTINGS) },
             "⚙️\nAjustes" to { ajustes(Settings.ACTION_SETTINGS) },
