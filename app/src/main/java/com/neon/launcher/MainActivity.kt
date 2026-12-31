@@ -2,6 +2,7 @@ package com.neon.launcher
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.SearchManager
 import android.content.*
 import android.content.res.ColorStateList
 import android.graphics.*
@@ -11,6 +12,7 @@ import android.graphics.drawable.RippleDrawable
 import android.media.AudioManager
 import android.os.BatteryManager
 import android.os.Bundle
+import android.provider.MediaStore
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
@@ -212,13 +214,24 @@ class MainActivity : Activity() {
             background = cristal(m.c1, 22)
             gravity = Gravity.CENTER
         }
-        listOf("⏮︎" to KeyEvent.KEYCODE_MEDIA_PREVIOUS,
-            "⏯︎" to KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
-            "⏭︎" to KeyEvent.KEYCODE_MEDIA_NEXT).forEach { (s, k) ->
+        val reproductor = reproductor()
+        val elegir = { elegir("musica") }
+        val logo = FrameLayout(this).apply {
+            val vista = reproductor?.let { icono(it, 36) } ?: texto("♫", 22f, m.c1)
+            addView(vista, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER))
+            setOnClickListener { if (reproductor != null) abrir(reproductor.comp) else elegir() }
+            setOnLongClickListener { elegir(); true }
+        }
+        musica.addView(logo, LinearLayout.LayoutParams(0, dp(52), 1f))
+        listOf<Pair<String, () -> Unit>>(
+            "⏮︎" to { tecla(KeyEvent.KEYCODE_MEDIA_PREVIOUS) },
+            "⏯︎" to { reproducir() },
+            "⏭︎" to { tecla(KeyEvent.KEYCODE_MEDIA_NEXT) }).forEach { (s, accion) ->
             val b = texto(s, 22f, m.c1)
-            b.background = RippleDrawable(ColorStateList.valueOf(alfa(m.c1, 80)), null, android.graphics.drawable.ColorDrawable(Color.WHITE))
-            b.setOnClickListener { tecla(k) }
-            musica.addView(b, LinearLayout.LayoutParams(0, dp(48), 1f))
+            b.background = RippleDrawable(ColorStateList.valueOf(alfa(m.c1, 80)), null,
+                android.graphics.drawable.ColorDrawable(Color.WHITE))
+            b.setOnClickListener { accion() }
+            musica.addView(b, LinearLayout.LayoutParams(0, dp(52), 1f))
         }
         col.addView(musica, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
 
@@ -363,6 +376,44 @@ class MainActivity : Activity() {
             .setComponent(comp).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { startActivity(i) }
             .onFailure { Toast.makeText(this, "No se pudo abrir", Toast.LENGTH_SHORT).show() }
+    }
+
+    /** La app de música elegida o, si no, la primera conocida que esté instalada. */
+    private fun reproductor(): App? = buscar(guardadas().getString("musica", null)) ?: listOf(
+        "app.morphe.android.apps.youtube.music", "app.revanced.android.apps.youtube.music",
+        "com.google.android.apps.youtube.music", "com.spotify.music", "com.miui.player"
+    ).firstNotNullOfOrNull { porPaquete(it) }
+
+    private var pausadoAqui = false
+
+    private fun reproducir() {
+        val audio = getSystemService(AudioManager::class.java)
+        if (audio.isMusicActive) {
+            tecla(KeyEvent.KEYCODE_MEDIA_PAUSE)
+            pausadoAqui = true
+            return
+        }
+        if (pausadoAqui) {
+            pausadoAqui = false
+            tecla(KeyEvent.KEYCODE_MEDIA_PLAY)
+            // Si la app ya se cerró, la tecla no hace nada: se arranca de nuevo.
+            raiz.postDelayed({ if (!audio.isMusicActive) arrancarMusica() }, 1200)
+        } else {
+            arrancarMusica()
+        }
+    }
+
+    /** Pide a la app que empiece a sonar; si no admite la orden, la abre y le manda play. */
+    private fun arrancarMusica() {
+        val app = reproductor() ?: return elegir("musica")
+        val pedir = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
+            .setPackage(app.comp.packageName)
+            .putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+            .putExtra(SearchManager.QUERY, "")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { startActivity(pedir) }.isFailure) abrir(app.comp)
+        val audio = getSystemService(AudioManager::class.java)
+        raiz.postDelayed({ if (!audio.isMusicActive) tecla(KeyEvent.KEYCODE_MEDIA_PLAY) }, 4000)
     }
 
     private fun tecla(codigo: Int) {
