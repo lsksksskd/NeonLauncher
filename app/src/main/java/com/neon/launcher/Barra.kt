@@ -105,20 +105,24 @@ class Barra : AccessibilityService() {
     private fun montar() {
         desmontar()
         if (!permitido()) return
-        val ancho = (resources.displayMetrics.widthPixels - dp(130)) / 2
-        for (lado in listOf(Gravity.START, Gravity.END)) {
-            val zona = View(this)
-            var y0 = 0f
-            zona.setOnTouchListener { _, e ->
-                if (e.action == MotionEvent.ACTION_DOWN) y0 = e.rawY
-                if (e.action == MotionEvent.ACTION_MOVE && e.rawY - y0 > dp(24)) abrirPanel()
-                true
-            }
-            ventanas.addView(zona, parametros(ancho, altoBarra(), Gravity.TOP or lado,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE))
-            zonas.add(zona)
-        }
+        // Todo el ancho de la barra: ningún deslizamiento desde arriba llega al panel de Android.
+        val zona = View(this)
+        bajarAbrePanel(zona)
+        ventanas.addView(zona, parametros(-1, altoBarra() + dp(6), Gravity.TOP,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE))
+        zonas.add(zona)
         isla?.refrescar()
+    }
+
+    /** Arrastrar hacia abajo sobre la vista abre el panel; un toque normal sigue funcionando. */
+    fun bajarAbrePanel(vista: View) {
+        vista.isClickable = true
+        var y0 = 0f
+        vista.setOnTouchListener { _, e ->
+            if (e.action == MotionEvent.ACTION_DOWN) y0 = e.rawY
+            if (e.action == MotionEvent.ACTION_MOVE && e.rawY - y0 > dp(20)) abrirPanel()
+            false
+        }
     }
 
     private fun desmontar() {
@@ -224,7 +228,7 @@ class Barra : AccessibilityService() {
                 return true
             }
         }
-        capa.setBackgroundColor(0xF7060312.toInt())
+        capa.setBackgroundColor(0xFF060312.toInt())
         capa.addView(cuerpo)
         isla?.quitar()
         ventanas.addView(capa, parametros(-1, -1, Gravity.TOP, 0))

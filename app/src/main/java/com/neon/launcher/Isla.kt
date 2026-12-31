@@ -79,6 +79,7 @@ class Isla(private val s: Barra) {
         }
         val params = s.parametros(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE).apply { y = dp(4) }
+        s.bajarAbrePanel(nueva)
         runCatching { ventanas.addView(nueva, params); vista = nueva }
     }
 

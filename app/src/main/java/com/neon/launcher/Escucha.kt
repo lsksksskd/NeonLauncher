@@ -10,7 +10,8 @@ class Escucha : NotificationListenerService() {
         var instancia: Escucha? = null
         fun visible(n: StatusBarNotification): Boolean {
             val x = n.notification.extras
-            return !n.isOngoing && n.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 &&
+            val ocultas = Notification.FLAG_GROUP_SUMMARY or Notification.FLAG_FOREGROUND_SERVICE or Notification.FLAG_NO_CLEAR
+            return !n.isOngoing && n.notification.flags and ocultas == 0 && n.packageName != "android" &&
                 !x.containsKey(Notification.EXTRA_MEDIA_SESSION) &&
                 x.getCharSequence(Notification.EXTRA_TITLE) != null
         }
