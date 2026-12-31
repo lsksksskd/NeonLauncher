@@ -25,7 +25,6 @@ import android.service.media.MediaBrowserService
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
-import android.util.TypedValue
 import android.view.*
 import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.InputMethodManager
@@ -68,6 +67,8 @@ class MainActivity : Activity() {
     private var nivel = 0
     private var progreso: SeekBar? = null
     private var letra: TextView? = null
+    private var antes: TextView? = null
+    private var despues: TextView? = null
     private var ecualizador: Ecualizador? = null
     private var arrastrando = false
     private var linternaEncendida = false
@@ -229,7 +230,26 @@ class MainActivity : Activity() {
         fila.addView(linterna, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
         col.addView(fila)
 
-        col.addView(Space(this), LinearLayout.LayoutParams(0, 0, 1f))
+        // Karaoke: verso anterior, actual (grande) y siguiente
+        val karaoke = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(8), 0, dp(8), 0)
+        }
+        fun renglon(tam: Float, lineas: Int) = texto("", tam).apply {
+            maxLines = lineas
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        antes = renglon(14f, 1).apply { alpha = 0.4f }
+        letra = renglon(22f, 2).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            setShadowLayer(dp(12).toFloat(), 0f, 0f, m.c1)
+        }
+        despues = renglon(14f, 1).apply { alpha = 0.55f }
+        karaoke.addView(antes, -1, -2)
+        karaoke.addView(letra, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); bottomMargin = dp(8) })
+        karaoke.addView(despues, -1, -2)
+        col.addView(karaoke, LinearLayout.LayoutParams(-1, 0, 1f))
 
         // Panel con las apps del momento
         val panel = LinearLayout(this).apply {
@@ -313,14 +333,6 @@ class MainActivity : Activity() {
         letras.addView(titulo, -1, -2)
         letras.addView(artista, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
         ficha.addView(letras, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12) })
-        letra = texto("", 14f).apply {
-            gravity = Gravity.CENTER
-            maxLines = 3
-            typeface = Typeface.DEFAULT_BOLD
-            setShadowLayer(dp(8).toFloat(), 0f, 0f, m.c1)
-            setAutoSizeTextTypeUniformWithConfiguration(9, 14, 1, TypedValue.COMPLEX_UNIT_SP)
-        }
-        ficha.addView(letra, LinearLayout.LayoutParams(0, dp(48), 1.3f).apply { marginStart = dp(8) })
         ecualizador = Ecualizador(this, m.c1)
         ficha.addView(ecualizador, LinearLayout.LayoutParams(dp(24), dp(22)).apply { marginStart = dp(10) })
         progreso = SeekBar(this).apply {
@@ -610,7 +622,7 @@ class MainActivity : Activity() {
             ?: datos?.getBitmap(MediaMetadata.METADATA_KEY_ART)
         titulo?.text = when {
             !tieneAcceso() -> "Toca para ver la canción"
-            nombre != null -> nombre
+            nombre != null -> nombre.replace(Regex("""\s*[(\[].*?[)\]]"""), "").ifBlank { nombre }
             else -> "Nada sonando"
         }
         titulo?.isSelected = true
@@ -630,24 +642,33 @@ class MainActivity : Activity() {
         return estado.position + extra
     }
 
-    /** Muestra junto al título el verso que suena. */
+    private fun verso(previo: String, actual: String, siguiente: String) {
+        antes?.text = previo
+        despues?.text = siguiente
+        val vista = letra ?: return
+        if (vista.text.toString() == actual) return
+        vista.text = actual
+        vista.alpha = 0f
+        vista.translationY = dp(14).toFloat()
+        vista.animate().alpha(1f).translationY(0f).setDuration(220).start()
+    }
+
+    /** Muestra en el centro el verso que suena. */
     private val versos = object : Runnable {
         override fun run() {
             val datos = sesion?.metadata
             val estado = sesion?.playbackState
             val nombre = datos?.getString(MediaMetadata.METADATA_KEY_TITLE)
             val autor = datos?.getString(MediaMetadata.METADATA_KEY_ARTIST)
-            if (nombre == null || autor == null || estado == null) { letra?.text = ""; return }
+            if (nombre == null || autor == null || estado == null) { verso("", "", ""); return }
             val lineas = Letras.obtener(nombre, autor, duracion()) { mostrarCancion() }
-            val ahora = posicion(estado)
-            val verso = lineas?.lastOrNull { it.ms <= ahora + 200 }?.texto
-            val nuevo = when {
-                lineas == null -> "…"
-                lineas.isEmpty() -> "Sin letra"
-                verso.isNullOrEmpty() -> "♪"
-                else -> verso
+            val i = lineas?.indexOfLast { it.ms <= posicion(estado) + 200 } ?: -1
+            fun en(n: Int) = lineas?.getOrNull(n)?.texto?.ifEmpty { "♪" } ?: ""
+            when {
+                lineas == null -> verso("", "…", "")
+                lineas.isEmpty() -> verso("", "", "Sin letra para esta canción")
+                else -> verso(en(i - 1), if (i < 0) "♪" else en(i), en(i + 1))
             }
-            if (letra?.text?.toString() != nuevo) letra?.text = nuevo
             if (estado.state == PlaybackState.STATE_PLAYING) raiz.postDelayed(this, 250)
         }
     }
