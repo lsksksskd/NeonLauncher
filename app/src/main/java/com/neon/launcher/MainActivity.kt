@@ -65,6 +65,7 @@ class MainActivity : Activity() {
     private var fecha: TextView? = null
     private var bateria: TextView? = null
     private var nivel = 0
+    private var botonIsla = false
     private var progreso: SeekBar? = null
     private var letra: TextView? = null
     private var antes: TextView? = null
@@ -110,7 +111,7 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        Escucha.lanzadorVisible = true
+        if (botonIsla != (Barra.instancia == null)) pintar()
         AnoNuevo.programar(this)
         getSystemService(CameraManager::class.java).registerTorchCallback(estadoLinterna, null)
         registerReceiver(hora, IntentFilter().apply {
@@ -136,7 +137,6 @@ class MainActivity : Activity() {
         raiz.removeCallbacks(avance)
         raiz.removeCallbacks(versos)
         getSystemService(CameraManager::class.java).unregisterTorchCallback(estadoLinterna)
-        Escucha.lanzadorVisible = false
         super.onStop()
     }
 
@@ -240,6 +240,13 @@ class MainActivity : Activity() {
         botonLinterna = linterna
         pintarLinterna()
         fila.addView(linterna, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+        // Mientras falte el permiso, un botón visible para activar la isla y la barra
+        botonIsla = Barra.instancia == null
+        if (botonIsla) fila.addView(texto("🏝️ Activar", 13f, m.c1).apply {
+            background = cristal(m.c1, 20)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setOnClickListener { ajustes(Settings.ACTION_ACCESSIBILITY_SETTINGS) }
+        }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
         col.addView(fila)
 
         // Karaoke: verso anterior, actual (grande) y siguiente
@@ -754,10 +761,7 @@ class MainActivity : Activity() {
             "🎧\nBluetooth" to { ajustes(Settings.ACTION_BLUETOOTH_SETTINGS) },
             "☀️\nBrillo" to { ajustes(Settings.ACTION_DISPLAY_SETTINGS) },
             "⚙️\nAjustes" to { ajustes(Settings.ACTION_SETTINGS) },
-            "🏝️\nIsla" to {
-                if (Settings.canDrawOverlays(this)) Toast.makeText(this, "La isla ya tiene permiso", Toast.LENGTH_SHORT).show()
-                else ajustes(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, true)
-            },
+            "🏝️\nIsla" to { ajustes(Settings.ACTION_ACCESSIBILITY_SETTINGS) },
             "🔔\nAcceso" to { pedirAcceso() })
         accesos.chunked(4).forEach { grupo ->
             val linea = LinearLayout(this)
@@ -851,7 +855,7 @@ class MainActivity : Activity() {
                 val cancelar = MotionEvent.obtain(e).apply { action = MotionEvent.ACTION_CANCEL }
                 super.dispatchTouchEvent(cancelar)
                 cancelar.recycle()
-                if (dy < 0) abrirCajon() else abrirPanel()
+                if (dy < 0) abrirCajon() else Barra.instancia?.abrirPanel() ?: abrirPanel()
                 return true
             }
         }

@@ -18,7 +18,7 @@ Launcher neón que cambia según la hora: mañana (05–12), tarde (12–19) y n
 - El 31 a las 23:55 suena "Faltan cinco pa las 12" (mantén pulsada la cuenta regresiva para probar).
 - Año Nuevo: cuenta regresiva el 31, fuegos artificiales el 1 (o al tocar el reloj).
 - Deslizar abajo: panel con accesos, volumen y notificaciones.
-- Isla flotante con música y avisos (requiere "Mostrar sobre otras apps").
+- Isla en la cámara y panel neón sobre cualquier app (activar "Neon Launcher (barra e isla)" en Accesibilidad).
 - En el cajón, mantén pulsada una app para desinstalarla.
 
 ## Ojo
