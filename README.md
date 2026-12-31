@@ -11,6 +11,10 @@ Launcher neón que cambia según la hora: mañana (05–12), tarde (12–19) y n
 - Las apps de cada horario se rellenan solas; mantén pulsada una para cambiarla.
 - Dock abajo; el botón de puntos (o deslizar arriba) abre todas las apps con buscador.
 - Barra de música: play intenta arrancar tu app de música en segundo plano; mantén pulsado su icono para cambiarla.
+- Barra de progreso de la canción y ecualizador animado.
+- Linterna junto a la batería.
+- Los huecos libres se llenan con las apps que más abres en cada horario.
+- Año Nuevo: cuenta regresiva el 31, fuegos artificiales el 1 (o al tocar el reloj).
 
 ## Ojo
 - MIUI/HyperOS suele desactivar los gestos de navegación con launchers de terceros.

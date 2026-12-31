@@ -9,6 +9,8 @@ import android.graphics.*
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.browse.MediaBrowser
@@ -17,6 +19,7 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.BatteryManager
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.service.media.MediaBrowserService
 import android.text.Editable
@@ -62,6 +65,10 @@ class MainActivity : Activity() {
     private var fecha: TextView? = null
     private var bateria: TextView? = null
     private var nivel = 0
+    private var progreso: SeekBar? = null
+    private var ecualizador: Ecualizador? = null
+    private var arrastrando = false
+    private var linternaEncendida = false
     private var sesion: MediaController? = null
     private var titulo: TextView? = null
     private var artista: TextView? = null
@@ -99,6 +106,7 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        getSystemService(CameraManager::class.java).registerTorchCallback(estadoLinterna, null)
         registerReceiver(hora, IntentFilter().apply {
             addAction(Intent.ACTION_TIME_TICK)
             addAction(Intent.ACTION_TIME_CHANGED)
@@ -119,6 +127,8 @@ class MainActivity : Activity() {
         unregisterReceiver(hora)
         getSystemService(MediaSessionManager::class.java).removeOnActiveSessionsChangedListener(cambioSesiones)
         seguir(null)
+        raiz.removeCallbacks(avance)
+        getSystemService(CameraManager::class.java).unregisterTorchCallback(estadoLinterna)
         super.onStop()
     }
 
@@ -137,7 +147,11 @@ class MainActivity : Activity() {
         if (momento() !== momentoActual) { pintar(); return }
         val es = Locale("es")
         reloj?.text = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))
-        fecha?.text = LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM", es)).uppercase(es)
+        val hoy = LocalDate.now()
+        fecha?.text = if (hoy.monthValue == 12 && hoy.dayOfMonth == 31) {
+            val faltan = java.time.Duration.between(java.time.LocalDateTime.now(), hoy.plusDays(1).atStartOfDay()).toMinutes() + 1
+            "✨ FALTAN ${faltan / 60} H ${faltan % 60} MIN PARA ${hoy.year + 1}"
+        } else hoy.format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM", es)).uppercase(es)
         bateria?.text = "⚡ $nivel %"
     }
 
@@ -192,14 +206,24 @@ class MainActivity : Activity() {
             typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL)
             setShadowLayer(dp(14).toFloat(), 0f, 0f, m.c1)
         }
+        reloj?.setOnClickListener { celebrar() }
         col.addView(reloj, -1, -2)
         val fila = LinearLayout(this).apply { gravity = Gravity.CENTER }
-        fila.addView(texto(m.saludo, 16f))
+        val hoy = LocalDate.now()
+        val anoNuevo = hoy.dayOfYear == 1
+        fila.addView(texto(if (anoNuevo) "¡Feliz ${hoy.year}!" else m.saludo, 16f))
         bateria = texto("", 13f, m.c1).apply {
             background = cristal(m.c1, 20)
             setPadding(dp(12), dp(6), dp(12), dp(6))
         }
         fila.addView(bateria, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(12) })
+        // Linterna
+        val linterna = texto("🔦", 14f).apply {
+            background = cristal(m.c1, 20)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setOnClickListener { alternarLinterna() }
+        }
+        fila.addView(linterna, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
         col.addView(fila)
 
         col.addView(Space(this), LinearLayout.LayoutParams(0, 0, 1f))
@@ -214,7 +238,11 @@ class MainActivity : Activity() {
 
         // Huecos sin elegir: se rellenan con las apps sugeridas que estén instaladas.
         val elegidas = (0..7).map { buscar(guardadas().getString("${m.id}_$it", null)) }
-        val libres = ArrayDeque(m.sugeridas.mapNotNull { porPaquete(it) }.distinct().filter { it !in elegidas })
+        val enDock = dockSugeridas.indices.map { n -> appDock(n)?.comp?.packageName }
+        val usadas = apps()
+            .filter { guardadas().getInt(claveUso(m, it.comp), 0) >= 3 && it.comp.packageName !in enDock }
+            .sortedByDescending { guardadas().getInt(claveUso(m, it.comp), 0) }
+        val libres = ArrayDeque((usadas + m.sugeridas.mapNotNull { porPaquete(it) }).distinct().filter { it !in elegidas })
         val huecos = elegidas.map { it ?: libres.removeFirstOrNull() }
         for (f in 0..1) {
             val linea = LinearLayout(this)
@@ -282,12 +310,29 @@ class MainActivity : Activity() {
         letras.addView(titulo, -1, -2)
         letras.addView(artista, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
         ficha.addView(letras, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12) })
+        ecualizador = Ecualizador(this, m.c1)
+        ficha.addView(ecualizador, LinearLayout.LayoutParams(dp(24), dp(22)).apply { marginStart = dp(10) })
+        progreso = SeekBar(this).apply {
+            max = 1000
+            progressTintList = ColorStateList.valueOf(m.c1)
+            thumbTintList = ColorStateList.valueOf(m.c1)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(b: SeekBar?, v: Int, delUsuario: Boolean) {}
+                override fun onStartTrackingTouch(b: SeekBar?) { arrastrando = true }
+                override fun onStopTrackingTouch(b: SeekBar) {
+                    arrastrando = false
+                    val total = duracion()
+                    if (total > 0) sesion?.transportControls?.seekTo(total * b.progress / 1000)
+                }
+            })
+        }
         val tarjeta = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cristal(m.c1, 22)
         }
         musica.background = null
         tarjeta.addView(ficha, -1, -2)
+        tarjeta.addView(progreso, -1, dp(24))
         tarjeta.addView(musica, -1, -2)
         col.addView(tarjeta, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
 
@@ -297,9 +342,8 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(4), dp(8), dp(4), dp(8))
         }
-        dockSugeridas.forEachIndexed { n, sug ->
-            val app = buscar(guardadas().getString("dock_$n", null)) ?: sug.firstNotNullOfOrNull { porPaquete(it) }
-            dock.addView(celda(app, "dock_$n", m, false), LinearLayout.LayoutParams(0, -2, 1f))
+        dockSugeridas.indices.forEach { n ->
+            dock.addView(celda(appDock(n), "dock_$n", m, false), LinearLayout.LayoutParams(0, -2, 1f))
         }
         val todas = texto("⠿", 30f, m.c1).apply {
             background = cristal(m.c1, 18)
@@ -312,6 +356,7 @@ class MainActivity : Activity() {
 
         mostrarCancion()
         actualizar()
+        if (anoNuevo) celebrar()
     }
 
 
@@ -428,7 +473,32 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun appDock(n: Int) =
+        buscar(guardadas().getString("dock_$n", null)) ?: dockSugeridas[n].firstNotNullOfOrNull { porPaquete(it) }
+
+    private fun claveUso(m: Momento, comp: ComponentName) = "uso_${m.id}_${comp.flattenToString()}"
+
+    private fun celebrar() {
+        if ((0 until raiz.childCount).none { raiz.getChildAt(it) is Fuegos }) raiz.addView(Fuegos(this), -1, -1)
+    }
+
+    private fun alternarLinterna() {
+        val camaras = getSystemService(CameraManager::class.java)
+        runCatching {
+            val id = camaras.cameraIdList.first {
+                camaras.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+            camaras.setTorchMode(id, !linternaEncendida)
+        }.onFailure { Toast.makeText(this, "No se pudo usar la linterna", Toast.LENGTH_SHORT).show() }
+    }
+
+    private val estadoLinterna = object : CameraManager.TorchCallback() {
+        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) { linternaEncendida = enabled }
+    }
+
     private fun abrir(comp: ComponentName) {
+        val clave = claveUso(momento(), comp)
+        guardadas().edit().putInt(clave, guardadas().getInt(clave, 0) + 1).apply()
         val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
             .setComponent(comp).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { startActivity(i) }
@@ -536,6 +606,25 @@ class MainActivity : Activity() {
         artista?.text = if (!tieneAcceso()) "Activa el acceso a Neon Launcher"
             else datos?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: reproductor()?.nombre ?: ""
         caratula?.setImageBitmap(arte)
+        ecualizador?.activo = sesion?.playbackState?.state == PlaybackState.STATE_PLAYING
+        raiz.removeCallbacks(avance)
+        avance.run()
+    }
+
+    private fun duracion() = sesion?.metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+
+    private val avance = object : Runnable {
+        override fun run() {
+            val estado = sesion?.playbackState
+            val total = duracion()
+            progreso?.visibility = if (total > 0) View.VISIBLE else View.GONE
+            if (estado == null || total <= 0) return
+            val sonando = estado.state == PlaybackState.STATE_PLAYING
+            val extra = if (sonando)
+                ((SystemClock.elapsedRealtime() - estado.lastPositionUpdateTime) * estado.playbackSpeed).toLong() else 0L
+            if (!arrastrando) progreso?.progress = ((estado.position + extra).coerceIn(0, total) * 1000 / total).toInt()
+            if (sonando) raiz.postDelayed(this, 1000)
+        }
     }
 
     private fun tecla(codigo: Int) {
