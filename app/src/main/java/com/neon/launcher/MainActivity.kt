@@ -25,6 +25,7 @@ import android.service.media.MediaBrowserService
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.util.TypedValue
 import android.view.*
 import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.InputMethodManager
@@ -66,6 +67,7 @@ class MainActivity : Activity() {
     private var bateria: TextView? = null
     private var nivel = 0
     private var progreso: SeekBar? = null
+    private var letra: TextView? = null
     private var ecualizador: Ecualizador? = null
     private var arrastrando = false
     private var linternaEncendida = false
@@ -128,6 +130,7 @@ class MainActivity : Activity() {
         getSystemService(MediaSessionManager::class.java).removeOnActiveSessionsChangedListener(cambioSesiones)
         seguir(null)
         raiz.removeCallbacks(avance)
+        raiz.removeCallbacks(versos)
         getSystemService(CameraManager::class.java).unregisterTorchCallback(estadoLinterna)
         super.onStop()
     }
@@ -310,6 +313,14 @@ class MainActivity : Activity() {
         letras.addView(titulo, -1, -2)
         letras.addView(artista, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
         ficha.addView(letras, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12) })
+        letra = texto("", 14f).apply {
+            gravity = Gravity.CENTER
+            maxLines = 3
+            typeface = Typeface.DEFAULT_BOLD
+            setShadowLayer(dp(8).toFloat(), 0f, 0f, m.c1)
+            setAutoSizeTextTypeUniformWithConfiguration(9, 14, 1, TypedValue.COMPLEX_UNIT_SP)
+        }
+        ficha.addView(letra, LinearLayout.LayoutParams(0, dp(48), 1.3f).apply { marginStart = dp(8) })
         ecualizador = Ecualizador(this, m.c1)
         ficha.addView(ecualizador, LinearLayout.LayoutParams(dp(24), dp(22)).apply { marginStart = dp(10) })
         progreso = SeekBar(this).apply {
@@ -609,6 +620,36 @@ class MainActivity : Activity() {
         ecualizador?.activo = sesion?.playbackState?.state == PlaybackState.STATE_PLAYING
         raiz.removeCallbacks(avance)
         avance.run()
+        raiz.removeCallbacks(versos)
+        versos.run()
+    }
+
+    private fun posicion(estado: PlaybackState): Long {
+        val extra = if (estado.state == PlaybackState.STATE_PLAYING)
+            ((SystemClock.elapsedRealtime() - estado.lastPositionUpdateTime) * estado.playbackSpeed).toLong() else 0L
+        return estado.position + extra
+    }
+
+    /** Muestra junto al título el verso que suena. */
+    private val versos = object : Runnable {
+        override fun run() {
+            val datos = sesion?.metadata
+            val estado = sesion?.playbackState
+            val nombre = datos?.getString(MediaMetadata.METADATA_KEY_TITLE)
+            val autor = datos?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+            if (nombre == null || autor == null || estado == null) { letra?.text = ""; return }
+            val lineas = Letras.obtener(nombre, autor, duracion()) { mostrarCancion() }
+            val ahora = posicion(estado)
+            val verso = lineas?.lastOrNull { it.ms <= ahora + 200 }?.texto
+            val nuevo = when {
+                lineas == null -> "…"
+                lineas.isEmpty() -> "Sin letra"
+                verso.isNullOrEmpty() -> "♪"
+                else -> verso
+            }
+            if (letra?.text?.toString() != nuevo) letra?.text = nuevo
+            if (estado.state == PlaybackState.STATE_PLAYING) raiz.postDelayed(this, 250)
+        }
     }
 
     private fun duracion() = sesion?.metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
@@ -620,9 +661,7 @@ class MainActivity : Activity() {
             progreso?.visibility = if (total > 0) View.VISIBLE else View.GONE
             if (estado == null || total <= 0) return
             val sonando = estado.state == PlaybackState.STATE_PLAYING
-            val extra = if (sonando)
-                ((SystemClock.elapsedRealtime() - estado.lastPositionUpdateTime) * estado.playbackSpeed).toLong() else 0L
-            if (!arrastrando) progreso?.progress = ((estado.position + extra).coerceIn(0, total) * 1000 / total).toInt()
+            if (!arrastrando) progreso?.progress = (posicion(estado).coerceIn(0, total) * 1000 / total).toInt()
             if (sonando) raiz.postDelayed(this, 1000)
         }
     }

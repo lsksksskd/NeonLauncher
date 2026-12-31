@@ -12,6 +12,7 @@ Launcher neón que cambia según la hora: mañana (05–12), tarde (12–19) y n
 - Dock abajo; el botón de puntos (o deslizar arriba) abre todas las apps con buscador.
 - Barra de música: play intenta arrancar tu app de música en segundo plano; mantén pulsado su icono para cambiarla.
 - Barra de progreso de la canción y ecualizador animado.
+- Letra sincronizada junto al título (lrclib.net; necesita internet).
 - Linterna junto a la batería.
 - Los huecos libres se llenan con las apps que más abres en cada horario.
 - Año Nuevo: cuenta regresiva el 31, fuegos artificiales el 1 (o al tocar el reloj).
