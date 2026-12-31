@@ -220,7 +220,8 @@ class Isla(private val s: Barra) {
 
     // ---------- estados ----------
 
-    private fun reposo() = View(s).apply {
+    // Debe ser un contenedor: un View vacío con "wrap_content" ocupa toda la pantalla.
+    private fun reposo() = FrameLayout(s).apply {
         background = fondo(22)
         minimumWidth = dp(92)
         minimumHeight = dp(24)
