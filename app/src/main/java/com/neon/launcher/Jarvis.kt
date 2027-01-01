@@ -2,6 +2,9 @@ package com.neon.launcher
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
+import android.net.Uri
+import android.view.WindowManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -56,6 +59,7 @@ class Jarvis : Activity() {
     private lateinit var nucleo: Nucleo
     private lateinit var dicho: TextView
     private lateinit var respuesta: TextView
+    private lateinit var botonCerebro: TextView
     private var oido: SpeechRecognizer? = null
     private var voz: TextToSpeech? = null
     private var vozLista = false
@@ -115,6 +119,10 @@ class Jarvis : Activity() {
             }
         }
         pantalla.addView(campo, LinearLayout.LayoutParams(-1, -2))
+        botonCerebro = letras(if (Modelo.instalado(this)) "🧠 Cambiar cerebro" else "🧠 Instalar cerebro",
+            13f, 0xFF9999AA.toInt())
+        botonCerebro.setOnClickListener { instalarCerebro() }
+        pantalla.addView(botonCerebro, LinearLayout.LayoutParams(-1, -2))
         val botones = LinearLayout(this)
         listOf("🎙 Hablar" to { escuchar() }, "✕ Cerrar" to { finish() }).forEach { (nombre, accion) ->
             botones.addView(letras(nombre, 16f, 0xFF00F0FF.toInt()).apply {
@@ -135,7 +143,7 @@ class Jarvis : Activity() {
                 pendiente = null
             }
         }
-        reloj.postDelayed({ escuchar() }, 400)
+        reloj.postDelayed({ if (hasWindowFocus()) escuchar() }, 400)
     }
 
     private fun decir(t: String) {
@@ -146,6 +154,7 @@ class Jarvis : Activity() {
         dicho.text = "«$orden»"
         val r = runCatching { Cerebro(applicationContext).responder(orden) }
             .getOrElse { Respuesta("No pude hacer eso.") }
+        if (r.paraModelo) return pensar(orden)
         respuesta.text = r.texto
         decir(r.texto)
         val despues = r.despues ?: return
@@ -154,6 +163,50 @@ class Jarvis : Activity() {
             despues()
             finish()
         }, 1500)
+    }
+
+    private fun pensar(orden: String) {
+        if (Modelo.ocupado) { respuesta.text = "Un momento, sigo pensando."; return }
+        voz?.stop()
+        respuesta.text = "Pensando…"
+        nucleo.activo = true
+        Modelo.preguntar(this, orden, { if (!isDestroyed) respuesta.text = it }) { final ->
+            if (isDestroyed) return@preguntar
+            nucleo.activo = false
+            val texto = final?.takeIf { it.isNotBlank() } ?: "No pude pensar eso. Intente de nuevo."
+            respuesta.text = texto
+            decir(texto.replace(Regex("[*#`_]"), ""))
+        }
+    }
+
+    private fun instalarCerebro() {
+        AlertDialog.Builder(this)
+            .setTitle("Cerebro de Jarvis")
+            .setMessage("1. Descargue el modelo (unos 1,6 GB, mejor con Wi-Fi).\n2. Vuelva aquí y elija el " +
+                "archivo descargado.\nNecesita unos 4 GB libres mientras se instala.")
+            .setPositiveButton("Elegir archivo") { _, _ ->
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 2)
+            }
+            .setNeutralButton("Descargar") { _, _ ->
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Modelo.DESCARGA))) }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    override fun onActivityResult(codigo: Int, resultado: Int, datos: Intent?) {
+        val uri = datos?.data
+        if (codigo != 2 || resultado != RESULT_OK || uri == null) return
+        oido?.cancel()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        respuesta.text = "Instalando cerebro… no cierre esta pantalla."
+        Modelo.importar(this, uri, { respuesta.text = it }) { bien ->
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            respuesta.text = if (bien) "Cerebro instalado. Pregúnteme lo que quiera, señor. Ya puede borrar la descarga."
+                else "No pude instalarlo. Revise el archivo y el espacio libre."
+            botonCerebro.text = if (Modelo.instalado(this)) "🧠 Cambiar cerebro" else "🧠 Instalar cerebro"
+        }
     }
 
     private fun escuchar() {

@@ -1,0 +1,120 @@
+package com.neon.launcher
+
+import android.content.Context
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.Conversation
+import com.google.ai.edge.litertlm.ConversationConfig
+import com.google.ai.edge.litertlm.Engine
+import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.Message
+import com.google.ai.edge.litertlm.MessageCallback
+import java.io.File
+import java.util.concurrent.Executors
+
+/** El modelo de lenguaje que corre dentro del teléfono. No usa internet. */
+object Modelo {
+    const val DESCARGA = "https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/" +
+        "Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm"
+
+    private val fondo = Executors.newSingleThreadExecutor()
+    private val principal = Handler(Looper.getMainLooper())
+    private var motor: Engine? = null
+    private var charla: Conversation? = null
+    var ocupado = false
+        private set
+
+    // Libera la memoria (unos 2 GB) tras unos minutos sin uso.
+    private val soltar = Runnable { if (!ocupado) fondo.execute { cerrar() } }
+
+    private fun archivo(c: Context) = File(c.filesDir, "cerebro.litertlm")
+    fun instalado(c: Context) = archivo(c).length() > 100_000_000
+
+    private fun cerrar() {
+        runCatching { charla?.close() }
+        runCatching { motor?.close() }
+        charla = null
+        motor = null
+    }
+
+    /** Copia el archivo elegido al espacio privado de la app. */
+    fun importar(c: Context, origen: Uri, avance: (String) -> Unit, fin: (Boolean) -> Unit) {
+        val app = c.applicationContext
+        fondo.execute {
+            cerrar()
+            val temporal = File(app.filesDir, "cerebro.parcial")
+            val bien = runCatching {
+                app.contentResolver.openInputStream(origen)!!.use { entrada ->
+                    temporal.outputStream().use { salida ->
+                        val bloque = ByteArray(1 shl 20)
+                        var total = 0L
+                        var aviso = 0L
+                        while (true) {
+                            val n = entrada.read(bloque)
+                            if (n < 0) break
+                            salida.write(bloque, 0, n)
+                            total += n
+                            if (total - aviso > 50_000_000) {
+                                aviso = total
+                                val mb = total / 1_000_000
+                                principal.post { avance("Instalando cerebro… $mb MB") }
+                            }
+                        }
+                    }
+                }
+                check(temporal.length() > 100_000_000)
+                archivo(app).delete()
+                check(temporal.renameTo(archivo(app)))
+            }.isSuccess
+            temporal.delete()
+            principal.post { fin(bien) }
+        }
+    }
+
+    fun preguntar(c: Context, texto: String, parcial: (String) -> Unit, fin: (String?) -> Unit) {
+        if (ocupado) return
+        ocupado = true
+        principal.removeCallbacks(soltar)
+        val app = c.applicationContext
+        val respuesta = StringBuilder()
+        fun terminar(resultado: String?) = principal.post {
+            ocupado = false
+            principal.postDelayed(soltar, 180_000)
+            fin(resultado)
+        }
+        fondo.execute {
+            try {
+                val e = motor ?: Engine(EngineConfig(modelPath = archivo(app).absolutePath,
+                    backend = Backend.CPU(), cacheDir = app.cacheDir.absolutePath))
+                    .also { it.initialize(); motor = it }
+                val conversacion = charla ?: e.createConversation(ConversationConfig(
+                    systemInstruction = Contents.of("Eres Jarvis, un asistente personal dentro de un teléfono. " +
+                        "Respondes siempre en español, en pocas frases y con claridad. Llamas señor al usuario. " +
+                        "No tienes internet: si te piden datos actuales, dilo y no los inventes.")))
+                    .also { charla = it }
+                conversacion.sendMessageAsync(texto, object : MessageCallback {
+                    override fun onMessage(message: Message) {
+                        respuesta.append(message.toString())
+                        val hasta = respuesta.toString()
+                        principal.post { parcial(hasta) }
+                    }
+                    override fun onDone() { terminar(respuesta.toString().trim()) }
+                    override fun onError(throwable: Throwable) {
+                        // Casi siempre es la memoria de la charla llena: se empieza otra.
+                        runCatching { charla?.close() }
+                        charla = null
+                        terminar(null)
+                    }
+                })
+            } catch (t: Throwable) {
+                cerrar()
+                terminar(null)
+            }
+        }
+    }
+
+    fun olvidar() { fondo.execute { runCatching { charla?.close() }; charla = null } }
+}

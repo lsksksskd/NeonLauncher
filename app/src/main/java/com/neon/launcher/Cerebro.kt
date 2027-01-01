@@ -1,5 +1,6 @@
 package com.neon.launcher
 
+import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -20,7 +21,10 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** Lo que Jarvis responde, y lo que hace después de cerrar su pantalla (si hace falta). */
-class Respuesta(val texto: String, val despues: (() -> Unit)? = null)
+class Respuesta(val texto: String, val despues: (() -> Unit)? = null) {
+    /** Las reglas no la entendieron: le toca al modelo de lenguaje. */
+    var paraModelo = false
+}
 
 /** Entiende órdenes en español con reglas. Todo ocurre en el teléfono, sin internet. */
 class Cerebro(private val c: Context) {
@@ -45,13 +49,19 @@ class Cerebro(private val c: Context) {
     fun responder(orden: String): Respuesta {
         val t = limpio(orden)
         val apagar = hay(t, "\\b(apaga|apagar|desactiva|quita|deten|detener|para|cancela)\\b")
+        // Preguntas y encargos largos van al modelo aunque nombren "alarma" o "música".
+        if (Modelo.instalado(c) && hay(t, "^(que es|que son|quien fue|quien es |explica|como (?!te )|por que|" +
+                "escribe|redacta|traduce|dame (ideas|un consejo|consejos)|cuentame|resume|ayudame)"))
+            return Respuesta("").also { it.paraModelo = true }
+        extras(t)?.let { return it }
         return when {
             t.isEmpty() -> Respuesta("Le escucho, señor.")
             hay(t, "^(hola|buenas|buenos dias|buenas tardes|buenas noches)\\b") -> Respuesta("Hola, señor. ¿Qué necesita?")
             hay(t, "quien eres|como te llamas") -> Respuesta("Soy Jarvis, su asistente sin conexión.")
             hay(t, "ayuda|que puedes hacer|comandos") -> Respuesta(
                 "Puede pedirme: la hora, la batería, linterna, abrir una app, música, temporizador, cronómetro, " +
-                    "alarma, leer mensajes, volumen, brillo, datos, wifi, bluetooth, grabar una nota y cuentas.")
+                    "alarma, leer mensajes, volumen, brillo, datos, wifi, bluetooth, grabar una nota, cuentas, anotar cosas, " +
+                    "captura de pantalla, bloquear, modo vibrar, lanzar dados y, con el cerebro instalado, conversar.")
             hay(t, "ano nuevo") -> anoNuevo()
             hay(t, "linterna|lampara") -> linterna(!apagar)
             hay(t, "temporizador|avisame en|cuenta regresiva") -> temporizador(t, apagar)
@@ -83,8 +93,46 @@ class Cerebro(private val c: Context) {
                 "Mi batería y yo tenemos mucho en común: a las nueve de la noche ya no damos más.",
                 "Le conté un chiste a la nube, pero sin internet no lo entendió.").random())
             hay(t, "gracias") -> Respuesta("A sus órdenes, señor.")
-            else -> cuenta(t) ?: Respuesta("Eso todavía no lo sé hacer sin internet. Diga \"ayuda\" para ver mis órdenes.")
+            else -> cuenta(t) ?: Respuesta("Para eso necesito mi cerebro completo. Toque \"Instalar cerebro\".")
+                .also { it.paraModelo = Modelo.instalado(c) }
         }
+    }
+
+    private fun global(accion: Int, texto: String): Respuesta =
+        if (Barra.instancia == null) Respuesta("Active primero el servicio de la isla en Accesibilidad.")
+        else Respuesta(texto) { Barra.instancia?.performGlobalAction(accion) }
+
+    /** Notas, sistema y azar. */
+    private fun extras(t: String): Respuesta? {
+        val notas = c.getSharedPreferences("jarvis", Context.MODE_PRIVATE)
+        val guardadas = notas.getString("notas", "").orEmpty().split("\n").filter { it.isNotBlank() }
+        val anota = Regex("^(anota|apunta|recuerda que|toma nota( de)?)\\s+(.+)").find(t)
+        return when {
+            anota != null -> {
+                notas.edit().putString("notas", (guardadas + anota.groupValues[3]).joinToString("\n")).apply()
+                Respuesta("Anotado, señor.")
+            }
+            hay(t, "borra (mis|las) notas") -> { notas.edit().remove("notas").apply(); Respuesta("Notas borradas.") }
+            hay(t, "(mis|las) notas|que anote") -> Respuesta(
+                if (guardadas.isEmpty()) "No tiene notas." else "Sus notas: " + guardadas.joinToString(". "))
+            hay(t, "captura de pantalla|screenshot") ->
+                global(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT, "Capturando.")
+            hay(t, "bloquea (el|la|mi)? ?(telefono|celular|pantalla)") ->
+                global(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN, "Bloqueando.")
+            hay(t, "apps recientes|aplicaciones recientes") ->
+                global(AccessibilityService.GLOBAL_ACTION_RECENTS, "Mostrando recientes.")
+            hay(t, "(modo |pon en )vibra") -> modoTimbre(AudioManager.RINGER_MODE_VIBRATE, "Modo vibrar.")
+            hay(t, "modo sonido|activa el sonido") -> modoTimbre(AudioManager.RINGER_MODE_NORMAL, "Sonido activado.")
+            hay(t, "lanza (un |el )?dado") -> Respuesta("Salió un ${(1..6).random()}.")
+            hay(t, "moneda|cara o (cruz|sello)") -> Respuesta("Salió ${listOf("cara", "cruz").random()}.")
+            hay(t, "olvida (la conversacion|todo)") -> { Modelo.olvidar(); Respuesta("Conversación olvidada.") }
+            else -> null
+        }
+    }
+
+    private fun modoTimbre(modo: Int, texto: String): Respuesta {
+        val ok = runCatching { c.getSystemService(AudioManager::class.java).ringerMode = modo }.isSuccess
+        return Respuesta(if (ok) texto else "Android no me dejó cambiar el sonido.")
     }
 
     private fun ahora(formato: String) = LocalDateTime.now().format(DateTimeFormatter.ofPattern(formato, Locale("es")))
