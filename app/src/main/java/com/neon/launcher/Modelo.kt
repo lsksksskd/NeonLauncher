@@ -101,7 +101,7 @@ object Modelo {
                         val hasta = respuesta.toString()
                         principal.post { parcial(hasta) }
                     }
-                    override fun onDone() { terminar(respuesta.toString().trim()) }
+                    override fun onDone() { terminar(respuesta.toString()) }
                     override fun onError(throwable: Throwable) {
                         // Casi siempre es la memoria de la charla llena: se empieza otra.
                         runCatching { charla?.close() }

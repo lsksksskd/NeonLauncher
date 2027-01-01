@@ -155,6 +155,7 @@ class Jarvis : Activity() {
     }
 
     private fun atender(orden: String) {
+        callar()
         dicho.text = "«$orden»"
         val r = runCatching { Cerebro(applicationContext).responder(orden) }
             .getOrElse { Respuesta("No pude hacer eso.") }
@@ -261,17 +262,52 @@ class Jarvis : Activity() {
             .show()
     }
 
+    /** Cambia con cada orden nueva o al volver a escuchar: la respuesta anterior deja de leerse. */
+    private var turno = 0
+
+    private fun callar() {
+        turno++
+        voz?.stop()
+    }
+
+    // Fin de frase, o una coma cuando el trozo ya es largo.
+    private val finFrase = Regex("[.!?;:](?=\\s)|\\n")
+    private val pausa = Regex(",(?=\\s)")
+
+    private fun encolar(t: String) {
+        val limpio = t.replace(Regex("[*#`_]"), "").trim()
+        if (limpio.any { it.isLetterOrDigit() }) voz?.speak(limpio, TextToSpeech.QUEUE_ADD, null, "jarvis")
+    }
+
     private fun pensar(orden: String) {
         if (Modelo.ocupado) { respuesta.text = "Un momento, sigo pensando."; return }
-        voz?.stop()
+        callar()
+        val mio = turno
+        var leido = 0
         respuesta.text = "Pensando…"
         nucleo.activo = true
-        Modelo.preguntar(this, orden, { if (!isDestroyed) respuesta.text = it }) { final ->
+        Modelo.preguntar(this, orden, { parcial ->
+            if (isDestroyed) return@preguntar
+            respuesta.text = parcial
+            // La voz va leyendo cada frase apenas se completa.
+            if (mio != turno || !vozLista || parcial.length <= leido) return@preguntar
+            val nuevo = parcial.substring(leido)
+            val corte = finFrase.findAll(nuevo).lastOrNull()?.range?.last
+                ?: pausa.findAll(nuevo).lastOrNull()?.range?.last?.takeIf { it > 40 }
+                ?: return@preguntar
+            encolar(nuevo.substring(0, corte + 1))
+            leido += corte + 1
+        }) { final ->
             if (isDestroyed) return@preguntar
             nucleo.activo = false
-            val texto = final?.takeIf { it.isNotBlank() } ?: "No pude pensar eso. Intente de nuevo."
-            respuesta.text = texto
-            decir(texto.replace(Regex("[*#`_]"), ""))
+            val texto = final?.takeIf { it.isNotBlank() }
+            if (texto != null) respuesta.text = texto
+            else if (leido == 0) respuesta.text = "No pude pensar eso. Intente de nuevo."
+            if (mio != turno) return@preguntar
+            if (!vozLista) { decir(respuesta.text.toString()); return@preguntar }
+            // Lo que faltaba por leer. El texto final puede venir sin espacios en los bordes.
+            val completo = respuesta.text.toString()
+            if (texto != null || leido == 0) encolar(completo.drop(leido.coerceAtMost(completo.length)))
         }
     }
 
@@ -308,7 +344,7 @@ class Jarvis : Activity() {
     private fun escuchar() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
             return requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
-        voz?.stop()
+        callar()
         oido?.destroy()
         oido = null
         val propio = sinConexionPropio && Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
@@ -357,6 +393,7 @@ class Jarvis : Activity() {
 
     override fun onStop() {
         super.onStop()
+        callar()
         oido?.cancel()
         nucleo.activo = false
     }
