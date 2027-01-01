@@ -171,6 +171,7 @@ class Jarvis : Activity() {
     private fun atender(orden: String) {
         callar()
         dicho.text = "«$orden»"
+        Musica.pedido(orden)?.let { return ponerCancion(it) }
         val enLinea = ajustes.getBoolean("online", false)
         if (enLinea && Web.esTema(orden)) return investigar(orden)
         val r = runCatching { Cerebro(applicationContext).responder(orden) }
@@ -294,6 +295,17 @@ class Jarvis : Activity() {
     private fun encolar(t: String) {
         val limpio = t.replace(Regex("[*#`_]"), "").trim()
         if (limpio.any { it.isLetterOrDigit() }) voz?.speak(limpio, TextToSpeech.QUEUE_ADD, null, "jarvis")
+    }
+
+    private fun ponerCancion(nombre: String) {
+        val mio = turno
+        respuesta.text = "Buscando $nombre…"
+        Musica.reproducir(this, nombre) { sono, texto ->
+            if (isDestroyed || mio != turno) return@reproducir
+            respuesta.text = texto
+            // Si ya suena, no se habla encima de la canción.
+            if (!sono) decir(texto)
+        }
     }
 
     private fun investigar(orden: String) {
