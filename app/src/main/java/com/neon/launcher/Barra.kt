@@ -11,6 +11,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
@@ -28,6 +29,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.widget.*
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import kotlin.math.sqrt
 
 /**
  * Dibuja encima de la barra de estado: la isla y las zonas que, al deslizar hacia abajo,
@@ -162,6 +164,8 @@ class Barra : AccessibilityService() {
         if (!ok) packageManager.getLaunchIntentForPackage(n.packageName)?.let {
             runCatching { startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         }
+        // Ya se abrió: el aviso no debe seguir ahí. Las actividades en curso se conservan.
+        if (!n.isOngoing) Escucha.borrar(n)
     }
 
     fun refrescarIsla() { if (permitido() && panel == null) isla?.refrescar() }
@@ -270,10 +274,10 @@ class Barra : AccessibilityService() {
             listOf<Pair<String, () -> Unit>>(
                 "🔦\nLinterna" to { alternarLinterna() },
                 "📶\nWi-Fi" to { lanzar(Settings.Panel.ACTION_WIFI) },
-                "📡\nDatos" to { lanzar(Settings.ACTION_DATA_ROAMING_SETTINGS) },
+                "📡\nDatos" to { cerrarPanel(); datos.alternar() },
                 "🎧\nBluetooth" to { lanzar(Settings.ACTION_BLUETOOTH_SETTINGS) }),
             listOf<Pair<String, () -> Unit>>(
-                "☀️\nBrillo" to { lanzar(Settings.ACTION_DISPLAY_SETTINGS) },
+                "☀️\nBrillo" to { mostrarBrillo() },
                 "⚙️\nAjustes" to { lanzar(Settings.ACTION_SETTINGS) },
                 "🔒\nBloquear" to { cerrarPanel(); performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) },
                 "📱\nAndroid" to { cerrarPanel(); performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS) })
@@ -289,6 +293,7 @@ class Barra : AccessibilityService() {
             cuerpo.addView(linea)
         }
 
+        filaBrillo = brillo(c).also { cuerpo.addView(it) }
         val audio = getSystemService(AudioManager::class.java)
         cuerpo.addView(SeekBar(this).apply {
             max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
@@ -326,6 +331,58 @@ class Barra : AccessibilityService() {
         capa.translationY = -dp(300).toFloat()
         capa.alpha = 0f
         capa.animate().translationY(0f).alpha(1f).setDuration(220).start()
+    }
+
+    private val datos by lazy { Datos(this) }
+    private var filaBrillo: View? = null
+
+    private fun mostrarBrillo() {
+        if (!Settings.System.canWrite(this)) {
+            cerrarPanel()
+            Toast.makeText(this, "Activa el permiso para cambiar el brillo y vuelve", Toast.LENGTH_LONG).show()
+            runCatching {
+                startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            return
+        }
+        filaBrillo?.let { it.visibility = if (it.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
+    }
+
+    /** Deslizador de brillo, oculto hasta tocar "Brillo". */
+    private fun brillo(c: Int): View {
+        val id = resources.getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android")
+        val actual = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+        // Algunos Xiaomi usan una escala mayor que 255.
+        val maximo = maxOf(if (id > 0) resources.getInteger(id) else 255, actual, 255)
+        val fila = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+        }
+        fila.addView(texto("☀️", 18f))
+        fila.addView(SeekBar(this).apply {
+            max = 1000
+            // Curva cuadrática: más precisión en los brillos bajos.
+            progress = (sqrt(actual.toDouble() / maximo) * 1000).toInt()
+            progressTintList = ColorStateList.valueOf(c)
+            thumbTintList = ColorStateList.valueOf(c)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(b: SeekBar?, v: Int, delUsuario: Boolean) {
+                    if (!delUsuario) return
+                    val p = v / 1000.0
+                    runCatching {
+                        Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE,
+                            Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+                        Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS,
+                            maxOf(1, (p * p * maximo).toInt()))
+                    }
+                }
+                override fun onStartTrackingTouch(b: SeekBar?) {}
+                override fun onStopTrackingTouch(b: SeekBar?) {}
+            })
+        }, LinearLayout.LayoutParams(0, dp(40), 1f))
+        fila.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) }
+        return fila
     }
 
     private var seguida: MediaController? = null
@@ -396,10 +453,10 @@ class Barra : AccessibilityService() {
                 gravity = Gravity.CENTER_VERTICAL
                 background = cristal(c)
                 setPadding(dp(12), dp(10), dp(12), dp(10))
-                setOnClickListener {
-                    cerrarPanel()
-                    abrirNotificacion(n)
-                }
+            }
+            tarjeta.deslizable({ Escucha.borrar(n); cuerpo.removeView(tarjeta) }) {
+                cerrarPanel()
+                abrirNotificacion(n)
             }
             tarjeta.addView(ImageView(this).apply {
                 setImageDrawable(runCatching { packageManager.getApplicationIcon(n.packageName) }.getOrNull())
@@ -417,7 +474,7 @@ class Barra : AccessibilityService() {
         }
         cuerpo.addView(texto("Limpiar todo", 14f, c).apply {
             setPadding(0, dp(16), 0, 0)
-            setOnClickListener { servicio?.cancelAllNotifications(); cerrarPanel() }
+            setOnClickListener { Escucha.historial.clear(); servicio?.cancelAllNotifications(); cerrarPanel() }
         })
     }
 }

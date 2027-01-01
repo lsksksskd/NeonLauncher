@@ -10,6 +10,19 @@ class Escucha : NotificationListenerService() {
         var instancia: Escucha? = null
         /** Últimos mensajes, solo en memoria: se borran al reiniciar. */
         val historial = ArrayList<StatusBarNotification>()
+        /** Borra el aviso de la isla, del panel y de Android. */
+        fun borrar(n: StatusBarNotification) {
+            historial.removeAll { it.key == n.key }
+            val servicio = instancia
+            runCatching {
+                // Si del grupo solo queda el resumen, también se quita.
+                val grupo = servicio?.activeNotifications?.filter { it.groupKey == n.groupKey && it.key != n.key }
+                servicio?.cancelNotification(n.key)
+                if (!grupo.isNullOrEmpty() && grupo.all { it.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0 })
+                    grupo.forEach { servicio.cancelNotification(it.key) }
+            }
+        }
+
         fun visible(n: StatusBarNotification): Boolean {
             val x = n.notification.extras
             val ocultas = Notification.FLAG_GROUP_SUMMARY or Notification.FLAG_FOREGROUND_SERVICE or Notification.FLAG_NO_CLEAR

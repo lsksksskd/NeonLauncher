@@ -129,7 +129,7 @@ class Isla(private val s: Barra) {
         }
         return "$actividades|$avisos|${musica?.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)}|" +
             "${musica?.playbackState?.state}|$camara$microfono${silencio()}|${Herramientas.fin}|" +
-            "${Herramientas.corriendo}${Herramientas.sonando}|${Escucha.historial.firstOrNull()?.postTime}"
+            "${Herramientas.corriendo}${Herramientas.sonando}|${Escucha.historial.size}${Escucha.historial.firstOrNull()?.postTime}"
     }
 
     fun refrescar() {
@@ -452,7 +452,7 @@ class Isla(private val s: Barra) {
         val caja = tarjeta()
         if (Actividades.esPago(n)) caja.addView(letras("💳  Aviso de pago", 13f, verde))
         caja.addView(filaAviso(n.packageName, titulo(n), cuerpo(n)), dentro(), -2)
-        gestos(caja, { abrirAviso(n) }, { expandir("centro") }, { aviso = null; s.refrescarIsla() })
+        gestos(caja, { abrirAviso(n) }, { expandir("centro") }, { aviso = null; Escucha.borrar(n); s.refrescarIsla() })
         return caja
     }
 
@@ -516,7 +516,7 @@ class Isla(private val s: Barra) {
         Escucha.historial.forEach { n ->
             val fila = filaAviso(n.packageName, titulo(n), cuerpo(n))
             fila.setPadding(0, dp(8), 0, dp(8))
-            fila.setOnClickListener { abrirAviso(n) }
+            fila.deslizable({ Escucha.borrar(n); filas.removeView(fila); temporizar(plegar, 10000) }) { abrirAviso(n) }
             filas.addView(fila, -1, -2)
         }
         val scroll = ScrollView(s).apply {
