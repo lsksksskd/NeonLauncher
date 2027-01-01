@@ -127,6 +127,9 @@ class Jarvis : Activity() {
         pantalla.addView(letras("🗣 Cambiar voz", 13f, 0xFF00F0FF.toInt()).apply {
             setOnClickListener { elegirVoz() }
         }, LinearLayout.LayoutParams(-1, -2))
+        pantalla.addView(letras("📖 Leer un libro", 13f, 0xFF00F0FF.toInt()).apply {
+            setOnClickListener { startActivity(Intent(this@Jarvis, Lectura::class.java)); finish() }
+        }, LinearLayout.LayoutParams(-1, -2))
         val botones = LinearLayout(this)
         listOf("🎙 Hablar" to { escuchar() }, "✕ Cerrar" to { finish() }).forEach { (nombre, accion) ->
             botones.addView(letras(nombre, 16f, 0xFF00F0FF.toInt()).apply {

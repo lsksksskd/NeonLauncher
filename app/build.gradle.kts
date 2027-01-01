@@ -22,6 +22,8 @@ kotlin {
     compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
 }
 dependencies {
+    // Saca el texto de los PDF.
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     // Motor de Google para modelos de lenguaje dentro del teléfono.
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.21.0")
 }

@@ -688,6 +688,7 @@ class MainActivity : Activity() {
             val estado = sesion?.playbackState
             val nombre = datos?.getString(MediaMetadata.METADATA_KEY_TITLE)
             val autor = datos?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+            if (sesion?.packageName == packageName) { verso("", "", "📖 Leyendo en voz alta"); return }
             if (nombre == null || autor == null || estado == null) { verso("", "", "♫ Dale play y aquí verás la letra"); return }
             val lineas = Letras.obtener(nombre, autor, duracion()) { mostrarCancion() }
             val i = lineas?.indexOfLast { it.ms <= posicion(estado) + 200 } ?: -1

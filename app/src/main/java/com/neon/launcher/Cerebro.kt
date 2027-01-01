@@ -115,6 +115,10 @@ class Cerebro(private val c: Context) {
             hay(t, "borra (mis|las) notas") -> { notas.edit().remove("notas").apply(); Respuesta("Notas borradas.") }
             hay(t, "(mis|las) notas|que anote") -> Respuesta(
                 if (guardadas.isEmpty()) "No tiene notas." else "Sus notas: " + guardadas.joinToString(". "))
+            hay(t, "^(lee|leeme|continua|sigue|abre)\\b.*(libro|novela|cuento|pdf|lectura|leyendo)|mis libros") ->
+                Respuesta("Abriendo sus libros.") {
+                    abrir(Intent(c, Lectura::class.java).putExtra("seguir", hay(t, "^(continua|sigue)")))()
+                }
             hay(t, "captura de pantalla|screenshot") ->
                 global(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT, "Capturando.")
             hay(t, "bloquea (el|la|mi)? ?(telefono|celular|pantalla)") ->
