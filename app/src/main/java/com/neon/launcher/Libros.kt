@@ -38,14 +38,12 @@ object Libros {
                 PDDocument.load(flujo, MemoryUsageSetting.setupTempFileOnly()).use { pdf ->
                     val lector = PDFTextStripper()
                     val paginas = pdf.numberOfPages
-                    buildString {
-                        for (p in 1..paginas) {
-                            lector.startPage = p
-                            lector.endPage = p
-                            append(lector.getText(pdf))
-                            if (p % 10 == 0) avance("Leyendo PDF… página $p de $paginas")
-                        }
-                    }
+                    sinPies((1..paginas).map { p ->
+                        lector.startPage = p
+                        lector.endPage = p
+                        if (p % 10 == 0) avance("Leyendo PDF… página $p de $paginas")
+                        lector.getText(pdf)
+                    })
                 }
             }
         } else entrada().use { decodificar(it.readBytes()) }
@@ -54,6 +52,26 @@ object Libros {
         val nombre = nombreDe(c, uri)
         archivo(c, nombre).writeText(limpio)
         return nombre
+    }
+
+    // Enlaces (con el número de página que suele ir delante) y rayas de separación.
+    private val enlaces = Regex("(?:\\b\\d{1,4}\\s+)?(?:(?:https?://|www\\.)\\s*\\S+)|_{3,}", RegexOption.IGNORE_CASE)
+    private val soloNumero = Regex("[-–— ]*\\d{1,4}[-–— ]*")
+
+    /** Quita de cada página los números sueltos, los enlaces y lo que se repite arriba o abajo. */
+    private fun sinPies(paginas: List<String>): String {
+        val lineas = paginas.map { p -> p.replace("\r", "").split("\n") }
+        fun forma(l: String) = l.trim().replace(Regex("\\d+"), "#")
+        fun bordes(p: List<String>) = p.filter { it.isNotBlank() }.let { it.take(3) + it.takeLast(3) }
+        val veces = lineas.flatMap { p -> bordes(p).map { forma(it) }.distinct() }.groupingBy { it }.eachCount()
+        val minimo = maxOf(4, paginas.size * 2 / 5)
+        return lineas.joinToString("\n") { p ->
+            val orilla = bordes(p).filter { (veces[forma(it)] ?: 0) >= minimo }.toSet()
+            p.filter { it !in orilla && !soloNumero.matches(it.trim()) }
+                .map { it.replace(enlaces, "") }
+                .filter { it.isNotBlank() }
+                .joinToString("\n")
+        }
     }
 
     private fun decodificar(datos: ByteArray): String = runCatching {
@@ -86,6 +104,6 @@ object Libros {
             }
             cerrar()
         }
-        return salida
+        return salida.map { it.replace(enlaces, "").replace(Regex(" {2,}"), " ").trim().ifEmpty { "…" } }
     }
 }
