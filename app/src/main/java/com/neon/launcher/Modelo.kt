@@ -27,6 +27,14 @@ object Modelo {
     var ocupado = false
         private set
 
+    /** Por qué falló la última pregunta, para mostrarlo en pantalla. */
+    var ultimoError = ""
+        private set
+
+    private fun anotar(t: Throwable) {
+        ultimoError = "${t.javaClass.simpleName}: ${t.message.orEmpty()}".take(300)
+    }
+
     // Libera la memoria (unos 2 GB) tras unos minutos sin uso.
     private val soltar = Runnable { if (!ocupado) fondo.execute { cerrar() } }
 
@@ -77,43 +85,59 @@ object Modelo {
     fun preguntar(c: Context, texto: String, parcial: (String) -> Unit, fin: (String?) -> Unit) {
         if (ocupado) return
         ocupado = true
+        ultimoError = ""
         principal.removeCallbacks(soltar)
         val app = c.applicationContext
-        val respuesta = StringBuilder()
-        fun terminar(resultado: String?) = principal.post {
-            ocupado = false
-            principal.postDelayed(soltar, 180_000)
-            fin(resultado)
-        }
-        fondo.execute {
-            try {
-                val e = motor ?: Engine(EngineConfig(modelPath = archivo(app).absolutePath,
-                    backend = Backend.CPU(), cacheDir = app.cacheDir.absolutePath))
-                    .also { it.initialize(); motor = it }
-                val conversacion = charla ?: e.createConversation(ConversationConfig(
-                    systemInstruction = Contents.of("Eres Jarvis, un asistente personal dentro de un teléfono. " +
-                        "Respondes siempre en español, en pocas frases y con claridad. Llamas señor al usuario. " +
-                        "No tienes internet: si te piden datos actuales, dilo y no los inventes.")))
-                    .also { charla = it }
-                conversacion.sendMessageAsync(texto, object : MessageCallback {
-                    override fun onMessage(message: Message) {
-                        respuesta.append(message.toString())
-                        val hasta = respuesta.toString()
-                        principal.post { parcial(hasta) }
-                    }
-                    override fun onDone() { terminar(respuesta.toString()) }
-                    override fun onError(throwable: Throwable) {
-                        // Casi siempre es la memoria de la charla llena: se empieza otra.
-                        runCatching { charla?.close() }
-                        charla = null
-                        terminar(null)
-                    }
-                })
-            } catch (t: Throwable) {
-                cerrar()
-                terminar(null)
+        fun terminar(resultado: String?) {
+            principal.post {
+                ocupado = false
+                principal.postDelayed(soltar, 180_000)
+                fin(resultado)
             }
         }
+        // Si la charla falla sin haber dicho nada, se repite una vez con una charla nueva.
+        fun intentar(quedan: Int) {
+            fondo.execute {
+                val respuesta = StringBuilder()
+                fun fallo(t: Throwable) {
+                    anotar(t)
+                    fondo.execute {
+                        runCatching { charla?.close() }
+                        charla = null
+                    }
+                    if (respuesta.isNotBlank()) terminar(respuesta.toString())
+                    else if (quedan > 0) intentar(quedan - 1)
+                    else terminar(null)
+                }
+                try {
+                    val e = motor ?: Engine(EngineConfig(modelPath = archivo(app).absolutePath,
+                        backend = Backend.CPU(), cacheDir = app.cacheDir.absolutePath))
+                        .also { it.initialize(); motor = it }
+                    val conversacion = charla ?: e.createConversation(ConversationConfig(
+                        systemInstruction = Contents.of("Eres Jarvis, un asistente personal dentro de un teléfono. " +
+                            "Respondes siempre en español, en pocas frases y con claridad. Llamas señor al usuario. " +
+                            "No tienes internet: si te piden datos actuales, dilo y no los inventes.")))
+                        .also { charla = it }
+                    conversacion.sendMessageAsync(texto, object : MessageCallback {
+                        override fun onMessage(message: Message) {
+                            respuesta.append(message.toString())
+                            val hasta = respuesta.toString()
+                            principal.post { parcial(hasta) }
+                        }
+                        override fun onDone() {
+                            if (respuesta.isBlank()) fallo(IllegalStateException("el modelo devolvió una respuesta vacía"))
+                            else terminar(respuesta.toString())
+                        }
+                        override fun onError(throwable: Throwable) { fallo(throwable) }
+                    })
+                } catch (t: Throwable) {
+                    anotar(t)
+                    cerrar()
+                    terminar(null)
+                }
+            }
+        }
+        intentar(1)
     }
 
     fun olvidar() { fondo.execute { runCatching { charla?.close() }; charla = null } }

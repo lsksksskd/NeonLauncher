@@ -302,8 +302,9 @@ class Jarvis : Activity() {
             nucleo.activo = false
             val texto = final?.takeIf { it.isNotBlank() }
             if (texto != null) respuesta.text = texto
-            else if (leido == 0) respuesta.text = "No pude pensar eso. Intente de nuevo."
+            else if (leido == 0) respuesta.text = "No pude pensar eso.\n\n${Modelo.ultimoError}"
             if (mio != turno) return@preguntar
+            if (texto == null && leido == 0) { decir("No pude pensar eso."); return@preguntar }
             if (!vozLista) { decir(respuesta.text.toString()); return@preguntar }
             // Lo que faltaba por leer. El texto final puede venir sin espacios en los bordes.
             val completo = respuesta.text.toString()
