@@ -120,7 +120,7 @@ class Lectura : Activity() {
         if (total == 0) return
         val s = Lector.servicio
         if (s != null && s.nombre == libro) s.ir(destino)
-        else ajustes.edit().putInt(libro, destino.coerceIn(0, total - 1)).apply()
+        else ajustes.edit().putInt(libro, destino.coerceIn(0, total - 1)).remove("$libro@").apply()
         pintar()
     }
 
@@ -174,7 +174,7 @@ class Lectura : Activity() {
                 stopService(Intent(this, Lector::class.java))
                 Lector.servicio = null
                 Libros.archivo(this, libro).delete()
-                ajustes.edit().remove(libro).remove("_ultimo").apply()
+                ajustes.edit().remove(libro).remove("$libro@").remove("_ultimo").apply()
                 pintar()
             }
             .setNegativeButton("Cancelar", null).show()
@@ -200,7 +200,7 @@ class Lectura : Activity() {
                     stopService(Intent(this, Lector::class.java))
                     Lector.servicio = null
                     guardado = null
-                    ajustes.edit().putString("_ultimo", it).remove(it).apply()
+                    ajustes.edit().putString("_ultimo", it).remove(it).remove("$it@").apply()
                     pintar()
                 }.onFailure { texto.text = "No pude abrirlo. ${it.message.orEmpty()}" }
             }

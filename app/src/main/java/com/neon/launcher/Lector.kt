@@ -35,6 +35,8 @@ class Lector : Service() {
         private set
     var sonando = false
         private set
+    /** Letra del trozo actual por la que va la voz, para reanudar ahí mismo. */
+    private var desde = 0
 
     private val principal = Handler(Looper.getMainLooper())
     private var voz: TextToSpeech? = null
@@ -90,7 +92,11 @@ class Lector : Service() {
             voz?.language = Locale("es", "US")
             voz?.setAudioAttributes(atributos)
             voz?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(id: String?) { fallos = 0 }
+                override fun onStart(id: String?) { principal.post { fallos = 0; anotar(id, 0) } }
+                // Palabra por palabra, si la voz lo informa; si no, queda el inicio de la frase.
+                override fun onRangeStart(id: String?, start: Int, end: Int, frame: Int) {
+                    principal.post { anotar(id, start) }
+                }
                 override fun onDone(id: String?) { principal.post { avanzar(id) } }
                 @Deprecated("Deprecated in Java")
                 override fun onError(id: String?) {
@@ -118,6 +124,7 @@ class Lector : Service() {
             trozos = Libros.trozos(archivo.readText())
             indice = getSharedPreferences("lector", MODE_PRIVATE).getInt(libro, 0)
                 .coerceIn(0, maxOf(0, trozos.size - 1))
+            desde = getSharedPreferences("lector", MODE_PRIVATE).getInt("$libro@", 0)
         }
         seguir()
     }
@@ -139,6 +146,7 @@ class Lector : Service() {
         sonando = false
         generacion++
         voz?.stop()
+        guardar()
         if (despierto.isHeld) despierto.release()
         publicar()
     }
@@ -146,6 +154,7 @@ class Lector : Service() {
     fun ir(destino: Int) {
         if (trozos.isEmpty()) return
         indice = destino.coerceIn(0, trozos.size - 1)
+        desde = 0
         guardar()
         if (sonando) decir()
         publicar()
@@ -163,14 +172,32 @@ class Lector : Service() {
         voz?.setPitch(ajustes.getFloat("tono", 0.85f))
         voz?.setSpeechRate(getSharedPreferences("lector", MODE_PRIVATE).getFloat("_velocidad", 1f))
         generacion++
-        voz?.speak(trozos[indice], TextToSpeech.QUEUE_FLUSH, null, "$generacion")
+        val trozo = trozos[indice]
+        if (desde !in trozo.indices) desde = 0
+        // Una locución por frase: cada una sabe en qué letra del trozo empieza.
+        val cortes = listOf(desde) + Regex("(?<=[.!?…])\\s+").findAll(trozo, desde)
+            .map { it.range.last + 1 }.filter { it < trozo.length }.toList()
+        cortes.forEachIndexed { n, inicio ->
+            val fin = cortes.getOrElse(n + 1) { trozo.length }
+            val ultima = if (n == cortes.lastIndex) 1 else 0
+            voz?.speak(trozo.substring(inicio, fin), if (n == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD,
+                null, "$generacion:$inicio:$ultima")
+        }
+    }
+
+    private fun anotar(id: String?, dentro: Int) {
+        val partes = id?.split(":") ?: return
+        if (sonando && partes[0] == "$generacion") desde = partes[1].toInt() + dentro
     }
 
     private fun avanzar(id: String?) {
-        if (!sonando || id != "$generacion") return
+        val partes = id?.split(":") ?: return
+        if (!sonando || partes[0] != "$generacion" || partes[2] != "1") return
+        desde = 0
         if (indice >= trozos.size - 1) {
             pausar()
             indice = 0
+            desde = 0
             guardar()
             publicar()
             return
@@ -181,7 +208,8 @@ class Lector : Service() {
         publicar()
     }
 
-    private fun guardar() = getSharedPreferences("lector", MODE_PRIVATE).edit().putInt(nombre, indice).apply()
+    private fun guardar() = getSharedPreferences("lector", MODE_PRIVATE).edit()
+        .putInt(nombre, indice).putInt("$nombre@", desde).apply()
 
     private val portada by lazy {
         val b = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
