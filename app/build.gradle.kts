@@ -23,5 +23,5 @@ kotlin {
 }
 dependencies {
     // Motor de Google para modelos de lenguaje dentro del teléfono.
-    implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.0")
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.21.0")
 }
