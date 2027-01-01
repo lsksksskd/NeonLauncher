@@ -116,7 +116,8 @@ object Modelo {
                     val conversacion = charla ?: e.createConversation(ConversationConfig(
                         systemInstruction = Contents.of("Eres Jarvis, un asistente personal dentro de un teléfono. " +
                             "Respondes siempre en español, en pocas frases y con claridad. Llamas señor al usuario. " +
-                            "No tienes internet: si te piden datos actuales, dilo y no los inventes.")))
+                            "Si el mensaje trae resultados de internet, responde con ellos. Si no los trae y piden datos actuales, " +
+                            "di que no los tienes y no los inventes.")))
                         .also { charla = it }
                     conversacion.sendMessageAsync(texto, object : MessageCallback {
                         override fun onMessage(message: Message) {

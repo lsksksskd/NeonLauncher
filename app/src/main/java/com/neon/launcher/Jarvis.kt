@@ -130,6 +130,17 @@ class Jarvis : Activity() {
         pantalla.addView(letras("📖 Leer un libro", 13f, 0xFF00F0FF.toInt()).apply {
             setOnClickListener { startActivity(Intent(this@Jarvis, Lectura::class.java)); finish() }
         }, LinearLayout.LayoutParams(-1, -2))
+        val online = letras("", 13f, 0xFF39FF14.toInt())
+        fun pintarOnline() {
+            online.text = if (ajustes.getBoolean("online", false)) "🌐 Modo online: encendido"
+                else "✈ Modo online: apagado"
+        }
+        pintarOnline()
+        online.setOnClickListener {
+            ajustes.edit().putBoolean("online", !ajustes.getBoolean("online", false)).apply()
+            pintarOnline()
+        }
+        pantalla.addView(online, LinearLayout.LayoutParams(-1, -2))
         val botones = LinearLayout(this)
         listOf("🎙 Hablar" to { escuchar() }, "✕ Cerrar" to { finish() }).forEach { (nombre, accion) ->
             botones.addView(letras(nombre, 16f, 0xFF00F0FF.toInt()).apply {
@@ -160,8 +171,11 @@ class Jarvis : Activity() {
     private fun atender(orden: String) {
         callar()
         dicho.text = "«$orden»"
+        val enLinea = ajustes.getBoolean("online", false)
+        if (enLinea && Web.esTema(orden)) return investigar(orden)
         val r = runCatching { Cerebro(applicationContext).responder(orden) }
             .getOrElse { Respuesta("No pude hacer eso.") }
+        if (enLinea && r.desconocida) return investigar(orden)
         if (r.paraModelo) return pensar(orden)
         respuesta.text = r.texto
         decir(r.texto)
@@ -282,7 +296,31 @@ class Jarvis : Activity() {
         if (limpio.any { it.isLetterOrDigit() }) voz?.speak(limpio, TextToSpeech.QUEUE_ADD, null, "jarvis")
     }
 
-    private fun pensar(orden: String) {
+    private fun investigar(orden: String) {
+        val mio = turno
+        respuesta.text = "Buscando en internet…"
+        nucleo.activo = true
+        kotlin.concurrent.thread {
+            val h = Web.resolver(applicationContext, orden)
+            reloj.post {
+                if (isDestroyed || mio != turno) return@post
+                nucleo.activo = false
+                val pie = if (h.fuentes.isEmpty()) "" else "\n\nFuentes: " + h.fuentes.joinToString(", ")
+                if (h.directo || !Modelo.instalado(this)) {
+                    val t = if (h.directo) h.texto else h.respaldo
+                    respuesta.text = t + pie
+                    decir(t)
+                } else {
+                    // Charla nueva para que quepan los resultados.
+                    Modelo.olvidar()
+                    pensar("Resultados de internet de hoy ${java.time.LocalDate.now()}:\n${h.texto}\n" +
+                        "Con esos resultados responde breve y en español: $orden", pie)
+                }
+            }
+        }
+    }
+
+    private fun pensar(orden: String, pie: String = "") {
         if (Modelo.ocupado) { respuesta.text = "Un momento, sigo pensando."; return }
         callar()
         val mio = turno
@@ -308,10 +346,11 @@ class Jarvis : Activity() {
             else if (leido == 0) respuesta.text = "No pude pensar eso.\n\n${Modelo.ultimoError}"
             if (mio != turno) return@preguntar
             if (texto == null && leido == 0) { decir("No pude pensar eso."); return@preguntar }
-            if (!vozLista) { decir(respuesta.text.toString()); return@preguntar }
+            if (!vozLista) { decir(respuesta.text.toString()); respuesta.append(pie); return@preguntar }
             // Lo que faltaba por leer. El texto final puede venir sin espacios en los bordes.
             val completo = respuesta.text.toString()
             if (texto != null || leido == 0) encolar(completo.drop(leido.coerceAtMost(completo.length)))
+            respuesta.append(pie)
         }
     }
 

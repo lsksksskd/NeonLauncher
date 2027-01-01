@@ -24,6 +24,8 @@ import java.util.Locale
 class Respuesta(val texto: String, val despues: (() -> Unit)? = null) {
     /** Las reglas no la entendieron: le toca al modelo de lenguaje. */
     var paraModelo = false
+    /** No es una orden del teléfono: con el modo online se busca en internet. */
+    var desconocida = false
 }
 
 /** Entiende órdenes en español con reglas. Todo ocurre en el teléfono, sin internet. */
@@ -50,9 +52,13 @@ class Cerebro(private val c: Context) {
         val t = limpio(orden)
         val apagar = hay(t, "\\b(apaga|apagar|desactiva|quita|deten|detener|para|cancela)\\b")
         // Preguntas y encargos largos van al modelo aunque nombren "alarma" o "música".
-        if (Modelo.instalado(c) && hay(t, "^(que es|que son|quien fue|quien es |explica|como (?!te )|por que|" +
+        if ((Modelo.instalado(c) || enLinea()) && hay(t, "^(que es|que son|quien fue|quien es |explica|como (?!te )|por que|" +
                 "escribe|redacta|traduce|dame (ideas|un consejo|consejos)|cuentame|resume|ayudame)"))
-            return Respuesta("").also { it.paraModelo = true }
+            return Respuesta("Para eso necesito mi cerebro completo.").also {
+                it.paraModelo = Modelo.instalado(c)
+                // Escribir, traducir o inventar no necesita buscar nada.
+                it.desconocida = !hay(t, "^(escribe|redacta|traduce|dame|cuentame|resume|ayudame)")
+            }
         extras(t)?.let { return it }
         return when {
             t.isEmpty() -> Respuesta("Le escucho, señor.")
@@ -94,7 +100,7 @@ class Cerebro(private val c: Context) {
                 "Le conté un chiste a la nube, pero sin internet no lo entendió.").random())
             hay(t, "gracias") -> Respuesta("A sus órdenes, señor.")
             else -> cuenta(t) ?: Respuesta("Para eso necesito mi cerebro completo. Toque \"Instalar cerebro\".")
-                .also { it.paraModelo = Modelo.instalado(c) }
+                .also { it.paraModelo = Modelo.instalado(c); it.desconocida = true }
         }
     }
 
@@ -138,6 +144,8 @@ class Cerebro(private val c: Context) {
         val ok = runCatching { c.getSystemService(AudioManager::class.java).ringerMode = modo }.isSuccess
         return Respuesta(if (ok) texto else "Android no me dejó cambiar el sonido.")
     }
+
+    private fun enLinea() = c.getSharedPreferences("jarvis", Context.MODE_PRIVATE).getBoolean("online", false)
 
     private fun ahora(formato: String) = LocalDateTime.now().format(DateTimeFormatter.ofPattern(formato, Locale("es")))
 
