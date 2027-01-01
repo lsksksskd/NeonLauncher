@@ -83,6 +83,24 @@ class Barra : AccessibilityService() {
         return runCatching { equipo?.name }.getOrNull()
     }
 
+    private var usb = 0
+    private val cable = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            // "connected" solo es verdadero con una PC, no con un cargador.
+            usb = if (!i.getBooleanExtra("connected", false)) 0 else if (i.getBooleanExtra("mtp", false)) 2 else 1
+            isla?.estadoUsb(usb)
+        }
+    }
+
+    /** Android no deja cambiar el modo USB desde una app: se abre su ventana de elección. */
+    fun abrirUsb() {
+        val intentos = listOf(
+            Intent().setClassName("com.android.settings", "com.android.settings.Settings\$UsbDetailsActivity"),
+            Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS))
+        intentos.any { runCatching { startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess }
+    }
+
     private val sistema = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             if (isInitialStickyBroadcast || !permitido() || panel != null) return
@@ -130,6 +148,9 @@ class Barra : AccessibilityService() {
         }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(sistema, filtro, Context.RECEIVER_EXPORTED)
         else registerReceiver(sistema, filtro)
+        val filtroUsb = IntentFilter("android.hardware.usb.action.USB_STATE")
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(cable, filtroUsb, Context.RECEIVER_EXPORTED)
+        else registerReceiver(cable, filtroUsb)
         getSystemService(CameraManager::class.java).registerAvailabilityCallback(usoCamara, null)
         getSystemService(AudioManager::class.java).registerAudioRecordingCallback(usoMicrofono, null)
         montar()
@@ -140,6 +161,7 @@ class Barra : AccessibilityService() {
             instancia = null
             unregisterReceiver(pantalla)
             unregisterReceiver(sistema)
+            unregisterReceiver(cable)
             getSystemService(CameraManager::class.java).unregisterTorchCallback(estadoLinterna)
             getSystemService(CameraManager::class.java).unregisterAvailabilityCallback(usoCamara)
             getSystemService(AudioManager::class.java).unregisterAudioRecordingCallback(usoMicrofono)
@@ -300,6 +322,12 @@ class Barra : AccessibilityService() {
                 cerrarPanel()
                 runCatching { startActivity(Intent(this@Barra, Jarvis::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             }
+        }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(4), dp(4), dp(4), 0) })
+
+        if (usb > 0) cuerpo.addView(texto("🔌  USB: transferir archivos", 15f, c).apply {
+            background = cristal(c)
+            setPadding(0, dp(14), 0, dp(14))
+            setOnClickListener { cerrarPanel(); abrirUsb() }
         }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(4), dp(4), dp(4), 0) })
 
         filaBrillo = brillo(c).also { cuerpo.addView(it) }

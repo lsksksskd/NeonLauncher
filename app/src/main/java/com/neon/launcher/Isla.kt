@@ -51,6 +51,16 @@ class Isla(private val s: Barra) {
     var camara = false
     var microfono = false
 
+    /** 0 sin PC, 1 conectado solo cargando, 2 transfiriendo archivos. */
+    private var usb = 0
+    fun estadoUsb(nuevo: Int) {
+        if (nuevo == usb) return
+        // Al enchufar a la PC la isla se abre sola para elegir el modo.
+        if (usb == 0) { expandida = Tipo.USB; temporizar(plegar, 12000) }
+        usb = nuevo
+        s.refrescarIsla()
+    }
+
     private val cambios = object : MediaController.Callback() {
         override fun onMetadataChanged(metadata: MediaMetadata?) { ocultas.remove(Tipo.MUSICA); s.refrescarIsla() }
         override fun onPlaybackStateChanged(state: PlaybackState?) = s.refrescarIsla()
@@ -112,6 +122,7 @@ class Isla(private val s: Barra) {
                 Tipo.CRONOMETRO -> Herramientas.hayCrono || it in vivos
                 Tipo.GRABANDO -> Grabadora.desde > 0
                 Tipo.LINTERNA -> linterna
+                Tipo.USB -> usb > 0
                 Tipo.MUSICA -> musica?.metadata != null &&
                     (musica?.playbackState?.state == PlaybackState.STATE_PLAYING || expandida == Tipo.MUSICA)
                 else -> it in vivos
@@ -127,7 +138,7 @@ class Isla(private val s: Barra) {
             val x = it.notification.extras
             "${it.key}${titulo(it)}${cuerpo(it)}${x.getInt(Notification.EXTRA_PROGRESS)}${it.notification.actions?.size}"
         }
-        return "$actividades|$avisos|${musica?.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)}|" +
+        return "$usb|$actividades|$avisos|${musica?.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)}|" +
             "${musica?.playbackState?.state}|$camara$microfono${silencio()}|${Herramientas.fin}|" +
             "${Herramientas.corriendo}${Herramientas.sonando}|${Escucha.historial.size}${Escucha.historial.firstOrNull()?.postTime}"
     }
@@ -374,6 +385,7 @@ class Isla(private val s: Barra) {
             (n?.let { imagenApp(it.packageName) } ?: letras("⇅", 13f)) to
                 letras(n?.let { porcentaje(it) } ?: "", 12f, color())
         }
+        Tipo.USB -> letras("🔌", 13f) to letras(if (usb == 2) "Archivos" else "USB", 12f, color())
         Tipo.LINTERNA -> letras("🔦", 13f) to letras("Encendida", 12f, 0xFFFFD60A.toInt())
         Tipo.MUSICA -> caratula() to Ecualizador(s, color()).also { it.activo = true }
     }
@@ -638,6 +650,15 @@ class Isla(private val s: Barra) {
                     s.stopService(Intent(s, Grabadora::class.java))
                     Unit
                 }))
+            }
+            Tipo.USB -> {
+                caja.addView(letras(if (usb == 2) "🔌 Transfiriendo archivos" else "🔌 Conectado a la PC", 18f))
+                botones(caja, listOf<Pair<CharSequence, () -> Unit>>(
+                    (if (usb == 2) "Cambiar modo USB" else "Transferir archivos") to {
+                        expandida = null
+                        s.abrirUsb()
+                        s.refrescarIsla()
+                    }))
             }
             Tipo.LINTERNA -> {
                 caja.addView(letras("🔦 Linterna encendida", 18f, 0xFFFFD60A.toInt()))

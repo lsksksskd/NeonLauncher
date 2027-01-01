@@ -4,7 +4,7 @@ import android.app.Notification
 import android.service.notification.StatusBarNotification
 
 /** Las actividades en vivo que puede mostrar la isla, en orden de prioridad. */
-enum class Tipo { LLAMADA, NAVEGACION, TEMPORIZADOR, CRONOMETRO, GRABANDO, PANTALLA, VIAJE, PROGRESO, LINTERNA, MUSICA }
+enum class Tipo { LLAMADA, NAVEGACION, TEMPORIZADOR, CRONOMETRO, GRABANDO, PANTALLA, VIAJE, USB, PROGRESO, LINTERNA, MUSICA }
 
 /** Decide qué es cada notificación en curso. */
 object Actividades {
