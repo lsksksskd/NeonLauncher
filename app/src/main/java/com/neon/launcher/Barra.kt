@@ -293,6 +293,15 @@ class Barra : AccessibilityService() {
             cuerpo.addView(linea)
         }
 
+        cuerpo.addView(texto("🤖  Hablar con Jarvis", 15f, c).apply {
+            background = cristal(c)
+            setPadding(0, dp(14), 0, dp(14))
+            setOnClickListener {
+                cerrarPanel()
+                runCatching { startActivity(Intent(this@Barra, Jarvis::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            }
+        }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(4), dp(4), dp(4), 0) })
+
         filaBrillo = brillo(c).also { cuerpo.addView(it) }
         val audio = getSystemService(AudioManager::class.java)
         cuerpo.addView(SeekBar(this).apply {
@@ -334,6 +343,7 @@ class Barra : AccessibilityService() {
     }
 
     private val datos by lazy { Datos(this) }
+    fun alternarDatos() { datos.alternar() }
     private var filaBrillo: View? = null
 
     private fun mostrarBrillo() {

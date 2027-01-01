@@ -501,6 +501,11 @@ class Isla(private val s: Barra) {
     /** Centro de la isla: herramientas e historial de mensajes. */
     private fun centro(): View {
         val caja = tarjeta()
+        botones(caja, listOf<Pair<CharSequence, () -> Unit>>("🤖  Hablar con Jarvis" to {
+            expandida = null
+            runCatching { s.startActivity(Intent(s, Jarvis::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            s.refrescarIsla()
+        }))
         botones(caja, listOf<Pair<CharSequence, () -> Unit>>(
             "⏱\nCrono" to { Herramientas.iniciarCrono(); expandir(Tipo.CRONOMETRO) },
             "⏲\nTimer" to { expandir("minutos") },
