@@ -18,6 +18,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.Voice
 import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -123,6 +124,9 @@ class Jarvis : Activity() {
             13f, 0xFF9999AA.toInt())
         botonCerebro.setOnClickListener { instalarCerebro() }
         pantalla.addView(botonCerebro, LinearLayout.LayoutParams(-1, -2))
+        pantalla.addView(letras("🗣 Cambiar voz", 13f, 0xFF00F0FF.toInt()).apply {
+            setOnClickListener { elegirVoz() }
+        }, LinearLayout.LayoutParams(-1, -2))
         val botones = LinearLayout(this)
         listOf("🎙 Hablar" to { escuchar() }, "✕ Cerrar" to { finish() }).forEach { (nombre, accion) ->
             botones.addView(letras(nombre, 16f, 0xFF00F0FF.toInt()).apply {
@@ -137,7 +141,7 @@ class Jarvis : Activity() {
         voz = TextToSpeech(this) { estado ->
             if (estado == TextToSpeech.SUCCESS) {
                 voz?.language = Locale("es", "US")
-                voz?.setPitch(0.85f)
+                aplicarVoz()
                 vozLista = true
                 pendiente?.let { decir(it) }
                 pendiente = null
@@ -163,6 +167,98 @@ class Jarvis : Activity() {
             despues()
             finish()
         }, 1500)
+    }
+
+    private val ajustes by lazy { getSharedPreferences("jarvis", Context.MODE_PRIVATE) }
+
+    private fun aplicarVoz() {
+        val elegida = ajustes.getString("voz", null)
+        if (elegida != null) vocesEspanol().firstOrNull { it.name == elegida }?.let { voz?.voice = it }
+        voz?.setPitch(ajustes.getFloat("tono", 0.85f))
+        voz?.setSpeechRate(ajustes.getFloat("velocidad", 1f))
+    }
+
+    /** Solo las voces en español ya descargadas, que funcionan sin internet. */
+    private fun vocesEspanol(): List<Voice> = runCatching {
+        voz?.voices.orEmpty().filter {
+            it.locale.language in listOf("es", "spa") && !it.isNetworkConnectionRequired &&
+                TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features
+        }.sortedWith(compareBy({ it.locale.country }, { it.name }))
+    }.getOrDefault(emptyList())
+
+    private fun probar() {
+        aplicarVoz()
+        decir("A sus órdenes, señor. Así sueno ahora.")
+    }
+
+    private fun elegirVoz() {
+        if (!vozLista) { respuesta.text = "La voz todavía se está cargando."; return }
+        oido?.cancel()
+        nucleo.activo = false
+        val lista = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            setBackgroundColor(0xFF060312.toInt())
+        }
+        fun titulo(t: String) = lista.addView(letras(t, 14f, 0xFF00F0FF.toInt()))
+        fun opcion(t: String, accion: () -> Unit) = lista.addView(letras(t, 15f, Color.WHITE).apply {
+            background = borde()
+            setPadding(dp(8), dp(12), dp(8), dp(12))
+            setOnClickListener { accion() }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+
+        // El tono va de 0.5 a 1.5 y la velocidad de 0.6 a 1.6.
+        fun deslizador(clave: String, inicial: Float, minimo: Float): SeekBar {
+            val b = SeekBar(this).apply {
+                max = 100
+                progress = ((ajustes.getFloat(clave, inicial) - minimo) * 100).toInt()
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(s: SeekBar?, v: Int, u: Boolean) {
+                        if (u) ajustes.edit().putFloat(clave, minimo + v / 100f).apply()
+                    }
+                    override fun onStartTrackingTouch(s: SeekBar?) {}
+                    override fun onStopTrackingTouch(s: SeekBar?) = probar()
+                })
+            }
+            lista.addView(b, LinearLayout.LayoutParams(-1, dp(40)))
+            return b
+        }
+
+        titulo("Estilos")
+        var tono: SeekBar? = null
+        var velocidad: SeekBar? = null
+        listOf(Triple("🎩 Mayordomo", 0.8f, 0.95f), Triple("🙂 Natural", 1f, 1f), Triple("🤖 Robot", 0.55f, 0.9f),
+            Triple("🐻 Muy grave", 0.5f, 0.85f), Triple("⚡ Rápido", 1f, 1.35f), Triple("✨ Aguda", 1.35f, 1.05f))
+            .forEach { (nombre, t, v) ->
+                opcion(nombre) {
+                    ajustes.edit().putFloat("tono", t).putFloat("velocidad", v).apply()
+                    tono?.progress = ((t - 0.5f) * 100).toInt()
+                    velocidad?.progress = ((v - 0.6f) * 100).toInt()
+                    probar()
+                }
+            }
+        titulo("Tono")
+        tono = deslizador("tono", 0.85f, 0.5f)
+        titulo("Velocidad")
+        velocidad = deslizador("velocidad", 1f, 0.6f)
+
+        val voces = vocesEspanol()
+        titulo(if (voces.isEmpty()) "No hay voces en español descargadas" else "Voces (toque para escuchar)")
+        voces.forEachIndexed { i, v ->
+            opcion("Voz ${i + 1} · ${v.locale.getDisplayCountry(Locale("es")).ifEmpty { "Español" }}") {
+                ajustes.edit().putString("voz", v.name).apply()
+                probar()
+            }
+        }
+        opcion("⬇ Descargar más voces") {
+            runCatching { startActivity(Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA)) }
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Voz de Jarvis")
+            .setView(ScrollView(this).apply { addView(lista) })
+            .setPositiveButton("Listo", null)
+            .show()
     }
 
     private fun pensar(orden: String) {
