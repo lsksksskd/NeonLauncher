@@ -95,14 +95,49 @@ object Musica {
                         else "No encontré esa canción.")
                     return@post
                 }
-                val antes = sesion(c, paquete)?.let { titulo(it) }.orEmpty()
-                val intento = Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com/watch?v=${cancion.id}"))
-                    .setPackage(paquete).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                if (runCatching { c.startActivity(intento) }.isFailure) {
-                    fin(false, "Su app de música no acepta enlaces de canciones.")
-                } else esperarYVolver(c, paquete, busqueda, cancion.titulo, antes, fin)
+                enSegundoPlano(c, paquete, cancion) { sono ->
+                    if (sono != null) fin(true, sono)
+                    else abrirTapado(c, paquete, busqueda, cancion, fin)
+                }
             }
         }
+    }
+
+    /** Pide la canción a la sesión de la app sin mostrarla. [listo] recibe null si no hizo caso. */
+    private fun enSegundoPlano(c: Context, paquete: String, cancion: Cancion, listo: (String?) -> Unit) {
+        val m = sesion(c, paquete) ?: return listo(null)
+        if (cancion.titulo.isEmpty()) return listo(null)
+        m.transportControls.playFromUri(enlace(cancion), Bundle())
+        fun comprobar(quedan: Int) {
+            principal.postDelayed({
+                val suena = m.playbackState?.state == PlaybackState.STATE_PLAYING
+                val autor = m.metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
+                when {
+                    suena && titulo(m).equals(cancion.titulo, ignoreCase = true) -> listo("Suena: ${titulo(m)} · $autor")
+                    quedan > 0 -> comprobar(quedan - 1)
+                    else -> listo(null)
+                }
+            }, 500)
+        }
+        comprobar(4)
+    }
+
+    private fun enlace(cancion: Cancion) = Uri.parse("https://music.youtube.com/watch?v=${cancion.id}")
+
+    /** La app tiene que abrirse para cargar el enlace: se hace detrás de un telón. */
+    private fun abrirTapado(c: Context, paquete: String, busqueda: String, cancion: Cancion,
+                            fin: (Boolean, String) -> Unit) {
+        val antes = sesion(c, paquete)?.let { titulo(it) }.orEmpty()
+        Telon.bajar(cancion.titulo.ifEmpty { busqueda })
+        val intento = Intent(Intent.ACTION_VIEW, enlace(cancion)).setPackage(paquete)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        // Un instante para que el telón ya esté dibujado.
+        principal.postDelayed({
+            if (runCatching { c.startActivity(intento) }.isFailure) {
+                Telon.subir()
+                fin(false, "Su app de música no acepta enlaces de canciones.")
+            } else esperarYVolver(c, paquete, busqueda, cancion.titulo, antes, fin)
+        }, 200)
     }
 
     /**
@@ -139,6 +174,8 @@ object Musica {
                             c.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         }
+                        // El telón se quita cuando el inicio ya está a la vista.
+                        principal.postDelayed({ Telon.subir() }, 700)
                         avisar("Suena: $ahora · $autor")
                         fin(true, "Suena: $ahora · $autor")
                     }, 700)
@@ -149,6 +186,7 @@ object Musica {
                     }
                     // La app queda abierta para revisarla a mano.
                     else -> {
+                        Telon.subir()
                         avisar("No empezó sola. Revise la app de música.")
                         fin(false, "No empezó sola. Revise la app de música.")
                     }
