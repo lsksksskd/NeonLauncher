@@ -70,7 +70,10 @@ class Oido : Service() {
         if (voz == null) prepararVoz()
         if (!vivo) {
             vivo = true
-            hilo = Thread { runCatching { escuchar() }; vivo = false }.also { it.start() }
+            hilo = Thread {
+                runCatching { escuchar() }.onFailure { avisar("⚠", "El oído falló: ${it.message}", 8000) }
+                vivo = false
+            }.also { it.start() }
         }
         return START_NOT_STICKY
     }
@@ -113,7 +116,8 @@ class Oido : Service() {
         // Uno pequeño en inglés reconoce «jarvis»; otro en español entiende la orden.
         val nombre = Model(modelo("despertar").absolutePath)
         val espanol = Model(modelo("ordenes").absolutePath)
-        fun nuevoOyente() = Recognizer(nombre, 16000f, "[\"jarvis\", \"[unk]\"]").apply { setWords(true) }
+        fun nuevoOyente() = Recognizer(nombre, 16000f,
+            "[\"jarvis\", \"travis\", \"harvest\", \"java\", \"service\", \"charge\", \"jar\", \"car\", \"yes\", \"[unk]\"]").apply { setWords(true) }
         var oyente = nuevoOyente()
         var micro: AudioRecord? = null
         val bloque = ShortArray(3200)
@@ -165,7 +169,9 @@ class Oido : Service() {
                         orden = dictado(espanol, m)
                     }
                     soltar()
-                    if (orden.length >= 3) { ocupado = true; principal.post { cumplir(orden) } }
+                    if (orden.length >= 3) { ocupado = true; principal.post {
+                        runCatching { cumplir(orden) }.onFailure { ocupado = false; avisar("⚠", "Falló: ${it.message}", 6000) }
+                    } }
                     else avisar("🎙", "No le escuché", 2500)
                     Thread.sleep(1500)
                 }
@@ -179,12 +185,12 @@ class Oido : Service() {
         }
     }
 
-    /** Segundo en que termina la palabra «jarvis», o null si no se dijo. */
+    /** Segundo en que termina «jarvis», solo si fue lo primero que se dijo tras una pausa; si no, null. */
     private fun finDeJarvis(resultado: String): Double? {
         val palabras = JSONObject(resultado).optJSONArray("result") ?: return null
-        return (0 until palabras.length()).map { palabras.getJSONObject(it) }
-            .lastOrNull { it.optString("word") == "jarvis" && it.optDouble("conf") > 0.7 }
-            ?.optDouble("end")
+        val primera = palabras.optJSONObject(0) ?: return null
+        if (primera.optString("word") != "jarvis" || primera.optDouble("conf") < 0.85) return null
+        return primera.optDouble("end")
     }
 
     private fun unir(trozos: Collection<ShortArray>, desde: Int): ShortArray {
@@ -221,7 +227,9 @@ class Oido : Service() {
         texto(r.finalResult)
     }
 
-    private fun vibrar() = getSystemService(Vibrator::class.java).vibrate(VibrationEffect.createOneShot(80, 200))
+    private fun vibrar() {
+        runCatching { getSystemService(Vibrator::class.java).vibrate(VibrationEffect.createOneShot(80, 200)) }
+    }
 
     private fun avisar(icono: String, t: String, ms: Long) {
         principal.post {
