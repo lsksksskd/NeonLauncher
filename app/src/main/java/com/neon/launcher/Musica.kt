@@ -1,5 +1,6 @@
 package com.neon.launcher
 
+import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -13,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.service.media.MediaBrowserService
+import android.widget.Toast
 
 /** Pide una canción concreta a la app de música sin abrirla. */
 object Musica {
@@ -53,17 +55,18 @@ object Musica {
         val c = contexto.applicationContext
         val paquete = apps.firstOrNull { c.packageManager.getLaunchIntentForPackage(it) != null }
             ?: return fin(false, "No encuentro YT Music ni Spotify.")
-        sesion(c, paquete)?.let { return pedir(it, busqueda, fin) }
+        val plan = { abrirYVolver(c, paquete, busqueda, fin) }
+        sesion(c, paquete)?.let { return pedir(it, busqueda, plan, fin) }
 
         // La app está cerrada: se despierta su servicio de música, sin mostrarla.
         val servicio = c.packageManager.queryIntentServices(
             Intent(MediaBrowserService.SERVICE_INTERFACE).setPackage(paquete), 0).firstOrNull()?.serviceInfo
-            ?: return fin(false, "Esa app no permite pedirle canciones en segundo plano.")
+            ?: return plan()
         var resuelto = false
         fun fallar() {
             if (resuelto) return
             resuelto = true
-            fin(false, "La app de música no me dejó conectar en segundo plano. Ábrala una vez y repita la orden.")
+            plan()
         }
         navegador?.disconnect()
         navegador = MediaBrowser(c, ComponentName(servicio.packageName, servicio.name),
@@ -72,14 +75,54 @@ object Musica {
                     val token = navegador?.sessionToken ?: return fallar()
                     if (resuelto) return
                     resuelto = true
-                    pedir(MediaController(c, token), busqueda, fin)
+                    pedir(MediaController(c, token), busqueda, plan, fin)
                 }
                 override fun onConnectionFailed() = fallar()
             }, null).also { it.connect() }
         principal.postDelayed({ fallar() }, 6000)
     }
 
-    private fun pedir(m: MediaController, busqueda: String, fin: (Boolean, String) -> Unit) {
+    /**
+     * Plan B: algunas apps ignoran la búsqueda en segundo plano. Se abre con la canción pedida
+     * y, en cuanto suena, se vuelve al inicio.
+     */
+    private fun abrirYVolver(c: Context, paquete: String, busqueda: String, fin: (Boolean, String) -> Unit) {
+        fun avisar(t: String) = Toast.makeText(c, t, Toast.LENGTH_LONG).show()
+        val antes = sesion(c, paquete)?.let { titulo(it) }.orEmpty()
+        val intento = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).setPackage(paquete)
+            .putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+            .putExtra(android.app.SearchManager.QUERY, busqueda)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { c.startActivity(intento) }.isFailure)
+            return fin(false, "Su app de música no acepta que le pidan canciones.")
+        val palabras = busqueda.lowercase().split(" ").filter { it.length > 2 }
+        fun comprobar(quedan: Int) {
+            principal.postDelayed({
+                val m = sesion(c, paquete)
+                val ahora = m?.let { titulo(it) }.orEmpty()
+                val autor = m?.metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
+                val suena = m?.playbackState?.state == PlaybackState.STATE_PLAYING
+                val coincide = palabras.any { "$ahora $autor".lowercase().contains(it) }
+                when {
+                    suena && ahora.isNotEmpty() && (ahora != antes || coincide) -> principal.postDelayed({
+                        val volvio = Barra.instancia?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME) == true
+                        if (!volvio) runCatching {
+                            c.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                        avisar("Suena: $ahora · $autor")
+                        fin(true, "Suena: $ahora · $autor")
+                    }, 700)
+                    quedan > 0 -> comprobar(quedan - 1)
+                    // La app queda abierta para elegir a mano.
+                    else -> avisar("No empezó sola. Toque la canción en la lista.")
+                }
+            }, 1000)
+        }
+        comprobar(14)
+    }
+
+    private fun pedir(m: MediaController, busqueda: String, plan: () -> Unit, fin: (Boolean, String) -> Unit) {
         val antes = titulo(m)
         m.transportControls.playFromSearch(busqueda, Bundle().apply {
             putString(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
@@ -96,10 +139,10 @@ object Musica {
                 when {
                     suena && ahora.isNotEmpty() && (ahora != antes || coincide) -> fin(true, "Suena: $ahora · $autor")
                     quedan > 0 -> comprobar(quedan - 1)
-                    else -> fin(false, "La app de música no cambió de canción con esa búsqueda.")
+                    else -> plan()
                 }
             }, 1000)
         }
-        comprobar(9)
+        comprobar(3)
     }
 }
