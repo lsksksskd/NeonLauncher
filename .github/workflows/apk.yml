@@ -27,6 +27,9 @@ jobs:
           unzip -q /tmp/vosk.zip -d /tmp/vosk
           mkdir -p app/src/main/assets
           mv /tmp/vosk/vosk-model-small-en-us-0.15 app/src/main/assets/despertar
+          curl -fsSL -o /tmp/es.zip https://alphacephei.com/vosk/models/vosk-model-small-es-0.42.zip
+          unzip -q /tmp/es.zip -d /tmp/es
+          mv /tmp/es/vosk-model-small-es-0.42 app/src/main/assets/ordenes
           echo "Apariciones de jarvis en el vocabulario:"
           grep -rac jarvis app/src/main/assets/despertar || true
       - run: gradle assembleDebug

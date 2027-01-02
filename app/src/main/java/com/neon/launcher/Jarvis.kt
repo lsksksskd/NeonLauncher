@@ -176,7 +176,9 @@ class Jarvis : Activity() {
                 pendiente = null
             }
         }
-        reloj.postDelayed({ if (hasWindowFocus()) escuchar() }, 400)
+        val recibida = intent.getStringExtra("orden")
+        if (recibida != null) reloj.post { atender(recibida) }
+        else reloj.postDelayed({ if (hasWindowFocus()) escuchar() }, 400)
     }
 
     companion object {
@@ -191,7 +193,7 @@ class Jarvis : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.getBooleanExtra("despertado", false)) reloj.postDelayed({ escuchar() }, 300)
+        intent.getStringExtra("orden")?.let { oido?.cancel(); atender(it) }
     }
 
     private fun decir(t: String) {

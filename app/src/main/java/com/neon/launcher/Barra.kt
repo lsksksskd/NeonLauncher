@@ -130,6 +130,13 @@ class Barra : AccessibilityService() {
         }
     }
 
+    /** Devuelve false si la isla no está montada. */
+    fun avisarEnIsla(icono: String, texto: String, ms: Long): Boolean {
+        val i = isla ?: return false
+        i.mostrar(icono, texto, ms)
+        return true
+    }
+
     override fun onServiceConnected() {
         instancia = this
         ventanas = getSystemService(WindowManager::class.java)

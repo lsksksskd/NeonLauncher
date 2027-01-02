@@ -93,10 +93,10 @@ class Isla(private val s: Barra) {
     }
 
     /** Aviso corto del sistema: cargando, silencio, auriculares. */
-    fun mostrar(icono: String, texto: String) {
+    fun mostrar(icono: String, texto: String, ms: Long = 2500) {
         instante = icono to texto
         aviso = null
-        temporizar(finAviso, 2500)
+        temporizar(finAviso, ms)
         s.refrescarIsla()
     }
 
