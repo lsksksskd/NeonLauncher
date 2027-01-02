@@ -110,6 +110,7 @@ class MainActivity : Activity() {
     override fun onDestroy() { navegador?.disconnect(); unregisterReceiver(paquetes); super.onDestroy() }
 
     override fun onStart() {
+        Oido.asegurar(this)
         super.onStart()
         if (botonIsla != (Barra.instancia == null)) pintar()
         AnoNuevo.programar(this)

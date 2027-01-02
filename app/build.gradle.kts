@@ -22,6 +22,9 @@ kotlin {
     compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
 }
 dependencies {
+    // Reconoce la palabra «Jarvis» sin internet.
+    implementation("com.alphacephei:vosk-android:0.3.47@aar")
+    implementation("net.java.dev.jna:jna:5.13.0@aar")
     // Saca el texto de los PDF.
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     // Motor de Google para modelos de lenguaje dentro del teléfono.

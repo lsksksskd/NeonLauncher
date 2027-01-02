@@ -21,6 +21,14 @@ jobs:
         with:
           path: ~/.android/debug.keystore
           key: firma-debug-v1
+      - name: Modelo para oír "Jarvis"
+        run: |
+          curl -fsSL -o /tmp/vosk.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
+          unzip -q /tmp/vosk.zip -d /tmp/vosk
+          mkdir -p app/src/main/assets
+          mv /tmp/vosk/vosk-model-small-en-us-0.15 app/src/main/assets/despertar
+          echo "Apariciones de jarvis en el vocabulario:"
+          grep -rac jarvis app/src/main/assets/despertar || true
       - run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with:

@@ -69,6 +69,7 @@
         <activity android:name=".Puente" android:exported="false" android:excludeFromRecents="true"
             android:taskAffinity="" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <service android:name=".Grabadora" android:exported="false" android:foregroundServiceType="microphone" />
+        <service android:name=".Oido" android:exported="false" android:foregroundServiceType="microphone" />
         <receiver android:name=".FinTemporizador" android:exported="false" />
         <receiver android:name=".AlarmaAnoNuevo" android:exported="false" />
         <receiver android:name=".Arranque" android:exported="false">

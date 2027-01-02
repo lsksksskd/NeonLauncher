@@ -115,7 +115,7 @@ class Jarvis : Activity() {
             setOnEditorActionListener { v, _, _ ->
                 val orden = v.text.toString()
                 v.text = ""
-                if (orden.isNotBlank()) { oido?.cancel(); nucleo.activo = false; atender(orden) }
+                if (orden.isNotBlank()) { oido?.cancel(); Oido.ocupado = false; nucleo.activo = false; atender(orden) }
                 true
             }
         }
@@ -141,6 +141,21 @@ class Jarvis : Activity() {
             pintarOnline()
         }
         pantalla.addView(online, LinearLayout.LayoutParams(-1, -2))
+        val despertar = letras("", 13f, 0xFF00F0FF.toInt())
+        fun pintarDespertar() {
+            despertar.text = if (Oido.activado(this)) "👂 Decir «Jarvis»: encendido" else "👂 Decir «Jarvis»: apagado"
+        }
+        pintarDespertar()
+        despertar.setOnClickListener {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+            } else {
+                ajustes.edit().putBoolean("despertar", !Oido.activado(this)).apply()
+                Oido.asegurar(this)
+                pintarDespertar()
+            }
+        }
+        pantalla.addView(despertar, LinearLayout.LayoutParams(-1, -2))
         val botones = LinearLayout(this)
         listOf("🎙 Hablar" to { escuchar() }, "✕ Cerrar" to { finish() }).forEach { (nombre, accion) ->
             botones.addView(letras(nombre, 16f, 0xFF00F0FF.toInt()).apply {
@@ -162,6 +177,21 @@ class Jarvis : Activity() {
             }
         }
         reloj.postDelayed({ if (hasWindowFocus()) escuchar() }, 400)
+    }
+
+    companion object {
+        @Volatile var aLaVista = false
+    }
+
+    override fun onStart() {
+        super.onStart()
+        aLaVista = true
+        Oido.asegurar(this)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra("despertado", false)) reloj.postDelayed({ escuchar() }, 300)
     }
 
     private fun decir(t: String) {
@@ -213,6 +243,7 @@ class Jarvis : Activity() {
     private fun elegirVoz() {
         if (!vozLista) { respuesta.text = "La voz todavía se está cargando."; return }
         oido?.cancel()
+        Oido.ocupado = false
         nucleo.activo = false
         val lista = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -400,12 +431,13 @@ class Jarvis : Activity() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
             return requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
         callar()
+        Oido.ocupado = true
         oido?.destroy()
         oido = null
         val propio = sinConexionPropio && Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
         oido = if (propio && Build.VERSION.SDK_INT >= 31) SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
             else if (SpeechRecognizer.isRecognitionAvailable(this)) SpeechRecognizer.createSpeechRecognizer(this) else null
-        val r = oido ?: run { respuesta.text = "Este teléfono no tiene reconocimiento de voz. Escriba su orden."; return }
+        val r = oido ?: run { Oido.ocupado = false; respuesta.text = "Este teléfono no tiene reconocimiento de voz. Escriba su orden."; return }
         r.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) { nucleo.activo = true; dicho.text = "Escuchando…" }
             override fun onRmsChanged(rmsdB: Float) { nucleo.nivel = (rmsdB / 10f).coerceIn(0f, 1f) }
@@ -415,10 +447,12 @@ class Jarvis : Activity() {
             }
             override fun onResults(resultados: Bundle) {
                 nucleo.activo = false
+                Oido.ocupado = false
                 resultados.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { atender(it) }
             }
             override fun onError(error: Int) {
                 nucleo.activo = false
+                Oido.ocupado = false
                 if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                     dicho.text = "No le escuché. Toque el núcleo para repetir."
                 } else if (propio) {
@@ -447,6 +481,8 @@ class Jarvis : Activity() {
     }
 
     override fun onStop() {
+        aLaVista = false
+        Oido.ocupado = false
         super.onStop()
         callar()
         oido?.cancel()
