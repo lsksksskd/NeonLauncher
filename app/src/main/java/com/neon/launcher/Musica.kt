@@ -9,6 +9,7 @@ import android.media.browse.MediaBrowser
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -55,6 +56,8 @@ object Musica {
         val c = contexto.applicationContext
         val paquete = apps.firstOrNull { c.packageManager.getLaunchIntentForPackage(it) != null }
             ?: return fin(false, "No encuentro YT Music ni Spotify.")
+        // YT Music y sus versiones ignoran la búsqueda por intent: se les da el enlace exacto.
+        if (paquete != "com.spotify.music") return porEnlace(c, paquete, busqueda, fin)
         val plan = { abrirYVolver(c, paquete, busqueda, fin) }
         sesion(c, paquete)?.let { return pedir(it, busqueda, plan, fin) }
 
@@ -82,12 +85,30 @@ object Musica {
         principal.postDelayed({ fallar() }, 6000)
     }
 
+    private fun porEnlace(c: Context, paquete: String, busqueda: String, fin: (Boolean, String) -> Unit) {
+        kotlin.concurrent.thread {
+            val hallada = runCatching { Buscador.buscar(busqueda) }
+            principal.post {
+                val cancion = hallada.getOrNull()
+                if (cancion == null) {
+                    fin(false, if (hallada.isFailure) "No pude buscar la canción. Revise su internet."
+                        else "No encontré esa canción.")
+                    return@post
+                }
+                val antes = sesion(c, paquete)?.let { titulo(it) }.orEmpty()
+                val intento = Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com/watch?v=${cancion.id}"))
+                    .setPackage(paquete).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (runCatching { c.startActivity(intento) }.isFailure) {
+                    fin(false, "Su app de música no acepta enlaces de canciones.")
+                } else esperarYVolver(c, paquete, busqueda, cancion.titulo, antes, fin)
+            }
+        }
+    }
+
     /**
-     * Plan B: algunas apps ignoran la búsqueda en segundo plano. Se abre con la canción pedida
-     * y, en cuanto suena, se vuelve al inicio.
+     * Plan B para otras apps: se abre con la búsqueda y, en cuanto suena, se vuelve al inicio.
      */
     private fun abrirYVolver(c: Context, paquete: String, busqueda: String, fin: (Boolean, String) -> Unit) {
-        fun avisar(t: String) = Toast.makeText(c, t, Toast.LENGTH_LONG).show()
         val antes = sesion(c, paquete)?.let { titulo(it) }.orEmpty()
         val intento = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).setPackage(paquete)
             .putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
@@ -95,6 +116,12 @@ object Musica {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (runCatching { c.startActivity(intento) }.isFailure)
             return fin(false, "Su app de música no acepta que le pidan canciones.")
+        esperarYVolver(c, paquete, busqueda, "", antes, fin)
+    }
+
+    private fun esperarYVolver(c: Context, paquete: String, busqueda: String, esperado: String, antes: String,
+                               fin: (Boolean, String) -> Unit) {
+        fun avisar(t: String) = Toast.makeText(c, t, Toast.LENGTH_LONG).show()
         val palabras = busqueda.lowercase().split(" ").filter { it.length > 2 }
         fun comprobar(quedan: Int) {
             principal.postDelayed({
@@ -102,9 +129,11 @@ object Musica {
                 val ahora = m?.let { titulo(it) }.orEmpty()
                 val autor = m?.metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
                 val suena = m?.playbackState?.state == PlaybackState.STATE_PLAYING
-                val coincide = palabras.any { "$ahora $autor".lowercase().contains(it) }
+                val esLaPedida = esperado.isNotEmpty() && ahora.equals(esperado, ignoreCase = true)
+                // Sin título esperado, vale cualquier coincidencia con lo dicho.
+                val coincide = esperado.isEmpty() && palabras.any { "$ahora $autor".lowercase().contains(it) }
                 when {
-                    suena && ahora.isNotEmpty() && (ahora != antes || coincide) -> principal.postDelayed({
+                    suena && ahora.isNotEmpty() && (esLaPedida || coincide || ahora != antes) -> principal.postDelayed({
                         val volvio = Barra.instancia?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME) == true
                         if (!volvio) runCatching {
                             c.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
@@ -113,9 +142,16 @@ object Musica {
                         avisar("Suena: $ahora · $autor")
                         fin(true, "Suena: $ahora · $autor")
                     }, 700)
-                    quedan > 0 -> comprobar(quedan - 1)
-                    // La app queda abierta para elegir a mano.
-                    else -> avisar("No empezó sola. Toque la canción en la lista.")
+                    quedan > 0 -> {
+                        // Cargó la canción pero quedó en pausa.
+                        if (esLaPedida && !suena && quedan <= 10) m?.transportControls?.play()
+                        comprobar(quedan - 1)
+                    }
+                    // La app queda abierta para revisarla a mano.
+                    else -> {
+                        avisar("No empezó sola. Revise la app de música.")
+                        fin(false, "No empezó sola. Revise la app de música.")
+                    }
                 }
             }, 1000)
         }
